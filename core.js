@@ -46,6 +46,10 @@ const opt = (v, fr, en, it) => ({v, l: {fr, en: en ?? fr, it: it ?? fr}});
 const PROJECTS = [{v: 'CAP-GEN', l: 'CAP-GEN – CAPROFIS'}, {v: 'CAP-TRI', l: 'CAP-TRI – Tricycle'}, {v: 'CAP-PAN', l: 'CAP-PAN – PolyAgriNova'}];
 const STATUS = [opt('todo', 'À faire', 'To do', 'Da fare'), opt('doing', 'En cours', 'In progress', 'In corso'), opt('wait', 'En attente', 'On hold', 'In attesa'), opt('done', 'Fait', 'Done', 'Fatto'), opt('cancel', 'Annulé', 'Cancelled', 'Annullato')];
 const SHELL_I18N = tri({
+  instT: ['Installer l\'application sur ce téléphone', 'Install the app on this phone', 'Installa l\'app su questo telefono'],
+  instBtn: ['📲 Installer l\'application', '📲 Install the app', '📲 Installa l\'app'],
+  instIos: ['Sur iPhone : ouvrez cette page dans Safari, touchez Partager (carré avec flèche) puis « Sur l\'écran d\'accueil ».', 'On iPhone: open this page in Safari, tap Share (square with arrow), then “Add to Home Screen”.', 'Su iPhone: apri questa pagina in Safari, tocca Condividi (quadrato con freccia) e poi «Aggiungi alla schermata Home».'],
+  instMan: ['Sur Android : ouvrez cette page dans Chrome, touchez le menu ⋮ en haut à droite puis « Installer l\'application » ou « Ajouter à l\'écran d\'accueil ».', 'On Android: open this page in Chrome, tap the ⋮ menu at the top right, then “Install app” or “Add to Home screen”.', 'Su Android: apri questa pagina in Chrome, tocca il menu ⋮ in alto a destra e poi «Installa app» o «Aggiungi a schermata Home».'],
   shellName: ['CAPROFIS Gestion', 'CAPROFIS Manager', 'CAPROFIS Gestionale'], homeT: ['Gestionnaire CAPROFIS', 'CAPROFIS manager', 'Gestionale CAPROFIS'],
   homeSub: ['Choisissez une section. Chaque section garde ses propres données et fonctionne seule.', 'Pick a section. Each section keeps its own data and works on its own.', 'Scegli una sezione. Ogni sezione ha i propri dati e funziona da sola.'],
   gSettings: ['Réglages généraux', 'General settings', 'Impostazioni generali'], gSettingsD: ['Langue, sections, code, sauvegarde', 'Language, sections, code, backup', 'Lingua, sezioni, codice, backup'],
@@ -394,12 +398,20 @@ const App = {
     if (pos != null) { const q = main.querySelector('.q'); if (q) { q.focus(); q.setSelectionRange(pos, pos); } }
     App.$('#lockbtn').hidden = !(pin && App.unlocked);
   },
+  /* installation sur le téléphone : bouton (Android/Chrome) ou instructions (iPhone, autres navigateurs) */
+  installed() { return matchMedia('(display-mode: standalone)').matches || navigator.standalone === true; },
+  instBox() {
+    if (App.installed() || location.protocol === 'file:') return '';
+    const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const body = App.instEvt ? `<button type="button" id="instbtn">${App.t('instBtn')}</button>` : `<p>${App.t(ios ? 'instIos' : 'instMan')}</p>`;
+    return `<section class="box inst"><b>${App.t('instT')}</b>${body}</section>`;
+  },
   home() {
     App.$('#home').hidden = true; App.$('#nav').hidden = true; App.$('#lockbtn').hidden = !(App.g.mgrPin && App.unlocked);
     const ms = App.enabled(), gs = location.hash === '#settings';
     const main = App.$('#main');
     if (gs) return App.globalSettings(main);
-    main.innerHTML = `<h1>${App.t('homeT')}</h1><p class="muted">${App.t('homeSub')}</p>
+    main.innerHTML = `<h1>${App.t('homeT')}</h1><p class="muted">${App.t('homeSub')}</p>${App.instBox()}
       ${[['act', 'grpAct'], ['', 'grpMgmt']].map(([g, k]) => { const xs = ms.filter(m => (m.group || '') === g); return xs.length ? `<h2 class="grp">${App.t(k)}</h2><div class="tiles">${xs.map(m => `<a class="tile" href="#${m.id}" style="--c:${m.color || 'var(--acc)'}"><span class="ic" aria-hidden="true">${m.icon || '■'}</span><b>${App.esc(App.tl(m.title))}</b><small>${App.esc(App.tl(m.desc))}</small></a>`).join('')}</div>` : ''; }).join('')}
       <div class="tiles" style="margin-top:12px"><a class="tile set" href="#settings"><span class="ic" aria-hidden="true">⚙</span><b>${App.t('gSettings')}</b><small>${App.t('gSettingsD')}</small></a></div>
       ${App.g._started ? '' : `<p class="box">${App.t('firstUse')} <a href="#settings">${App.t('gSettings')}</a></p>`}
@@ -452,6 +464,9 @@ const App = {
     addEventListener('keydown', e => { if (e.key === 'Escape') App.closeModal(); });
     const net = () => { App.$('#net').hidden = navigator.onLine; App.$('#net').textContent = App.t('offline'); };
     addEventListener('online', net); addEventListener('offline', net); net();
+    addEventListener('beforeinstallprompt', e => { e.preventDefault(); App.instEvt = e; if (!App.mod) App.home(); });
+    addEventListener('appinstalled', () => { App.instEvt = null; if (!App.mod) App.home(); });
+    document.addEventListener('click', async e => { if (e.target.id === 'instbtn' && App.instEvt) { const ev = App.instEvt; ev.prompt(); try { await ev.userChoice; } catch (x) {} App.instEvt = null; if (!App.mod) App.home(); } });
     await App.route();
     if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
   }

@@ -91,3 +91,5 @@ tr.late td:first-child,td.bad{color:var(--bad);font-weight:700}td.okc{color:var(
 .post header{display:grid;background:none;color:inherit;padding:0;position:static}.post header small{color:var(--mut)}.post p{margin:8px 0}
 pre.rep{white-space:pre-wrap;font:inherit;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
 .grp{font-size:18px;margin:20px 0 10px;color:var(--mut)}
+
+.box.inst{border:2px solid var(--ok);margin:12px 0}.box.inst b{display:block;margin-bottom:6px}.box.inst p{margin:0}.box.inst button{width:100%;font-size:17px}
