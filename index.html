@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>CAPROFIS Gestionale</title>
+<meta name="description" content="Gestionnaire CAPROFIS SARL : présences, caisse, ventes, achats, véhicules, échéances, documents, projets – FR/EN/IT, hors ligne.">
+<meta name="theme-color" content="#13242e">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<style>:root{--mod:#d6127e;--top:#13242e}</style>
+</head>
+<body>
+<header><button id="home" type="button" hidden aria-label="Accueil / Home">⌂</button><div class="t"><b id="appname">CAPROFIS Gestionale</b><small id="company">CAPROFIS SARL</small></div>
+<button id="lockbtn" type="button" hidden aria-label="lock">🔒</button>
+<select id="lang" aria-label="Langue / Language / Lingua"><option value="fr">FR</option><option value="en">EN</option><option value="it">IT</option></select></header>
+<div id="net" hidden></div>
+<nav id="nav"></nav>
+<main id="main"><p>…</p></main>
+<div id="toast" hidden role="status" aria-live="polite"></div>
+<div id="modal" hidden></div>
+<script src="core.js"></script>
+<script src="sec_agri.js"></script>
+<script src="sec_api.js"></script>
+<script src="sec_elevage.js"></script>
+<script src="sec_transfo.js"></script>
+<script src="sec_commerce.js"></script>
+<script src="sec_formation.js"></script>
+<script src="sec_meca.js"></script>
+<script src="sec_ingenierie.js"></script>
+<script src="sec_coop.js"></script>
+<script src="sec_pointage.js"></script>
+<script src="sec_caisse.js"></script>
+<script src="sec_ventes.js"></script>
+<script src="sec_achats.js"></script>
+<script src="sec_vehicules.js"></script>
+<script src="sec_reservations.js"></script>
+<script src="sec_echeances.js"></script>
+<script src="sec_documents.js"></script>
+<script src="sec_projets.js"></script>
+<script src="sec_communication.js"></script>
+<script>App.start();</script>
+</body>
+</html>

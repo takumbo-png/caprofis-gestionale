@@ -1,1 +1,9 @@
-# caprofis-gestionale
+# CAPROFIS – Gestionale
+
+App web installabile (PWA) per il telefono, in francese, inglese e italiano. Funziona anche senza rete.
+19 sezioni: attività dell'oggetto sociale (A–I) e gestione (presenze, cassa, vendite, acquisti, mezzi e GPS, prenotazioni, scadenze, documenti, progetti, comunicazione).
+
+**Aprire l'app:** https://takumbo-png.github.io/caprofis-gestionale/
+
+I dati restano sul telefono (IndexedDB). Questo repository contiene solo il codice: nessun dato aziendale.
+Installazione: apri il link in Chrome (Android) → menu ⋮ → «Installa app» / «Aggiungi a schermata Home». Su iPhone: Safari → Condividi → «Aggiungi a Home».
