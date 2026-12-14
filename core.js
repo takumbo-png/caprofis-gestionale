@@ -268,7 +268,11 @@ const App = {
   /* impression (facture, reçu, fiche) : le navigateur propose aussi « Enregistrer en PDF » */
   print(html, ticket) {
     let pr = App.$('#print'); if (!pr) { pr = document.createElement('div'); pr.id = 'print'; document.body.appendChild(pr); }
-    pr.className = ticket ? 'ticket' : ''; pr.innerHTML = html; setTimeout(() => window.print(), 50);
+    pr.className = ticket ? 'ticket' : '';
+    // logo CAPROFIS en tête (horizontal sur A4, rond sur ticket) ; la carte du logo vient d'OpenStreetMap (attribution ODbL)
+    pr.innerHTML = `<img class="plogo" src="${ticket ? 'logo.svg' : 'logo_orizzontale.svg'}" alt="CAPROFIS SARL">` + html + '<div class="posm">Logo : carte © OpenStreetMap contributors (ODbL)</div>';
+    const im = pr.querySelector('.plogo'); let done = false; const go = () => { if (!done) { done = true; window.print(); } };
+    if (im.complete) setTimeout(go, 50); else { im.onload = im.onerror = () => setTimeout(go, 50); setTimeout(go, 1500); }
   },
   seq(arr, field, prefix) { const n = arr.map(x => String(x[field] || '')).filter(v => v.startsWith(prefix)).map(v => +v.slice(prefix.length) || 0); return prefix + String((n.length ? Math.max(...n) : 0) + 1).padStart(3, '0'); },
 
