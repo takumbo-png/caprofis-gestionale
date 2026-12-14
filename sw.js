@@ -1,6 +1,6 @@
 /* Hors ligne : les fichiers de l'application restent en cache sur le téléphone */
-const C = 'caprofis-gest-1.1.1';
-const FILES = ['./', 'index.html', 'core.js', 'sec_agri.js', 'sec_api.js', 'sec_elevage.js', 'sec_transfo.js', 'sec_commerce.js', 'sec_formation.js', 'sec_meca.js', 'sec_ingenierie.js', 'sec_coop.js', 'sec_pointage.js', 'sec_caisse.js', 'sec_ventes.js', 'sec_achats.js', 'sec_vehicules.js', 'sec_reservations.js', 'sec_echeances.js', 'sec_documents.js', 'sec_projets.js', 'sec_communication.js', 'style.css', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
+const C = 'caprofis-gest-1.2';
+const FILES = ['./', 'index.html', 'core.js', 'sec_agri.js', 'sec_api.js', 'sec_elevage.js', 'sec_transfo.js', 'sec_commerce.js', 'sec_formation.js', 'sec_meca.js', 'sec_ingenierie.js', 'sec_coop.js', 'sec_pointage.js', 'sec_caisse.js', 'sec_ventes.js', 'sec_achats.js', 'sec_vehicules.js', 'sec_reservations.js', 'sec_echeances.js', 'sec_documents.js', 'sec_projets.js', 'sec_communication.js', 'style.css', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'logo.svg', 'logo_orizzontale.svg'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(C).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('caprofis-gest-') && k !== C).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', e => {
