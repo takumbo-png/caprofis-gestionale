@@ -11,10 +11,11 @@ const RS = [opt('new', 'Nouvelle', 'New', 'Nuova'), opt('conf', 'Confirmée', 'C
 const lbl = (L, v) => App.tl((L.find(o => o.v === v) || {}).l) || v || '';
 const active = b => !['done', 'no', 'cancel'].includes(b.status);
 const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[*_]/g, '').trim();
-/* libellés du message envoyé par le site (FR et EN) → champ */
-const KEYS = {ref: 'ref', ref_: 'ref', service: '', date: '', moment: '', time: '', depart: 'from', from: 'from', arrivee: 'to', to: 'to', marchandise: 'goods', goods: 'goods',
-  quantite: 'qty', quantity: 'qty', nom: 'name', name: 'name', tel: 'tel', phone: 'tel', paiement: '', payment: '', note: 'note'};
-const CODE = /#CPF1\s+(\S+)\s+(col|ret|con|oth)\s+(\d{4}-\d{2}-\d{2})\s+(early|morn|aft|flex)\s+(momo|cash)(?:\s+(fr|en))?/i;
+/* libellés du message envoyé par le site (FR, EN, IT, DE, ZH) → champ */
+const KEYS = {depart: 'from', from: 'from', partenza: 'from', ladeort: 'from', '装货地点': 'from', arrivee: 'to', to: 'to', arrivo: 'to', ziel: 'to', '目的地': 'to',
+  marchandise: 'goods', goods: 'goods', merce: 'goods', ware: 'goods', '货物': 'goods', quantite: 'qty', quantity: 'qty', quantita: 'qty', menge: 'qty', '数量': 'qty',
+  nom: 'name', name: 'name', nome: 'name', '姓名': 'name', tel: 'tel', phone: 'tel', telefono: 'tel', telefon: 'tel', '电话': 'tel', note: 'note', nota: 'note', notiz: 'note', '备注': 'note'};
+const CODE = /#CPF1\s+(\S+)\s+(col|ret|con|oth)\s+(\d{4}-\d{2}-\d{2})\s+(early|morn|aft|flex)\s+(momo|cash)(?:\s+(fr|en|it|de|zh))?/i;
 
 /* lit un ou plusieurs messages collés ; chaque demande se termine par sa ligne #CPF1 */
 function parse(text) {
@@ -22,7 +23,7 @@ function parse(text) {
   for (const line of String(text || '').split(/\r?\n/)) {
     const m = line.match(CODE);
     if (m) { out.push({...cur, ref: m[1], svc: m[2].toLowerCase(), date: m[3], slot: m[4].toLowerCase(), pay: m[5].toLowerCase(), lang: (m[6] || 'fr').toLowerCase()}); cur = {}; continue; }
-    const k = line.match(/^\s*\*?\s*([A-Za-zÀ-ÿ ]{2,14}?)\s*:\s*(.*)$/);
+    const k = line.match(/^\s*\*?\s*([\p{L} ]{1,14}?)\s*[:：]\s*(.*)$/u);
     if (!k) continue;
     const key = KEYS[norm(k[1])]; if (key) cur[key] = k[2].trim();
   }
@@ -32,18 +33,22 @@ const fromParsed = p => ({ref: p.ref, recv: App.today(), date: p.date, slot: p.s
   name: p.name || '', tel: p.tel || '', pay: p.pay, note: p.note || '', lang: p.lang, status: 'new', source: 'site'});
 
 /* message de réponse au client, dans la langue de sa demande */
+const TXT = {
+  fr: {hi: n => `Bonjour ${n}, CAPROFIS confirme votre réservation`, date: 'Date', at: ' à ', from: 'De', to: 'à', price: 'Prix', momo: 'Paiement Mobile Money au', no: (n, r, d) => `Bonjour ${n}, désolé : CAPROFIS ne peut pas assurer la réservation ${r} du ${d}. Nous vous rappelons pour proposer une autre date.`},
+  en: {hi: n => `Hello ${n}, CAPROFIS confirms your booking`, date: 'Date', at: ' at ', from: 'From', to: 'to', price: 'Price', momo: 'Mobile Money payment to', no: (n, r, d) => `Hello ${n}, sorry: CAPROFIS cannot handle booking ${r} on ${d}. We will call you to suggest another date.`},
+  it: {hi: n => `Buongiorno ${n}, CAPROFIS conferma la sua prenotazione`, date: 'Data', at: ' alle ', from: 'Da', to: 'a', price: 'Prezzo', momo: 'Pagamento Mobile Money al numero', no: (n, r, d) => `Buongiorno ${n}, ci dispiace: CAPROFIS non può effettuare la prenotazione ${r} del ${d}. La richiamiamo per proporre un'altra data.`},
+  de: {hi: n => `Guten Tag ${n}, CAPROFIS bestätigt Ihre Buchung`, date: 'Datum', at: ' um ', from: 'Von', to: 'nach', price: 'Preis', momo: 'Zahlung per Mobile Money an', no: (n, r, d) => `Guten Tag ${n}, leider kann CAPROFIS die Buchung ${r} vom ${d} nicht durchführen. Wir rufen Sie an, um einen anderen Termin vorzuschlagen.`},
+  zh: {hi: n => `${n}您好，CAPROFIS 确认您的预约`, date: '日期', at: ' ', from: '从', to: '到', price: '价格', momo: 'Mobile Money 付款号码', no: (n, r, d) => `${n}您好，很抱歉：CAPROFIS 无法完成 ${d} 的预约 ${r}。我们会致电为您安排其他日期。`}};
 function confirmText(b) {
-  const en = b.lang === 'en', momo = App.S('momo');
-  const when = `${App.fdate(b.date)}${b.hour ? (en ? ' at ' : ' à ') + b.hour : ' (' + lbl(SLOT, b.slot) + ')'}`;
-  const lines = en ? [`Hello ${b.name}, CAPROFIS confirms your booking ${b.ref || ''}.`, `Date: ${when}`, `From ${b.from} to ${b.to} – ${b.goods} ${b.qty ? '(' + b.qty + ')' : ''}`]
-    : [`Bonjour ${b.name}, CAPROFIS confirme votre réservation ${b.ref || ''}.`, `Date : ${when}`, `De ${b.from} à ${b.to} – ${b.goods} ${b.qty ? '(' + b.qty + ')' : ''}`];
-  if (b.price) lines.push(en ? `Price: ${App.money(b.price)}CFA` : `Prix : ${App.money(b.price)}CFA`);
-  if (b.pay === 'momo' && momo) lines.push(en ? `Mobile Money payment to: ${momo}` : `Paiement Mobile Money au : ${momo}`);
+  const X = TXT[b.lang] || TXT.fr, momo = App.S('momo');
+  const when = `${App.fdate(b.date)}${b.hour ? X.at + b.hour : ' (' + lbl(SLOT, b.slot) + ')'}`;
+  const lines = [`${X.hi(b.name)} ${b.ref || ''}.`, `${X.date}: ${when}`, `${X.from} ${b.from} ${X.to} ${b.to} – ${b.goods} ${b.qty ? '(' + b.qty + ')' : ''}`];
+  if (b.price) lines.push(`${X.price}: ${App.money(b.price)}CFA`);
+  if (b.pay === 'momo' && momo) lines.push(`${X.momo}: ${momo}`);
   if (App.S('sign')) lines.push(App.S('sign'));
   return lines.join('\n');
 }
-const declineText = b => b.lang === 'en' ? `Hello ${b.name}, sorry: CAPROFIS cannot handle booking ${b.ref || ''} on ${App.fdate(b.date)}. We will call you to suggest another date.`
-  : `Bonjour ${b.name}, désolé : CAPROFIS ne peut pas assurer la réservation ${b.ref || ''} du ${App.fdate(b.date)}. Nous vous rappelons pour proposer une autre date.`;
+const declineText = b => (TXT[b.lang] || TXT.fr).no(b.name, b.ref || '', App.fdate(b.date));
 const phone = t => { let n = String(t || '').replace(/[^0-9]/g, ''); if (n.startsWith('00')) n = n.slice(2); if (n.length === 9) n = '237' + n; return n; };
 
 /* crée la course dans la section Véhicules (sans la quitter) */
@@ -120,7 +125,7 @@ function vImport() {
 App.register({
   icon: '📲', color: '#128c4a', title: {fr: 'Réservations clients', en: 'Customer bookings', it: 'Prenotazioni clienti'},
   desc: {fr: 'Demandes du site, planning, confirmation WhatsApp', en: 'Website requests, schedule, WhatsApp confirmation', it: 'Richieste dal sito, agenda, conferma WhatsApp'},
-  id: 'reservations', code: 'RES', version: '1.0 – 2026-12-14',
+  id: 'reservations', code: 'RES', version: '1.1 – 2026-12-14',
   settingsDefaults: {momo: '', sign: 'CAPROFIS SARL'},
   settingsFields: [{k: 'momo', l: 'momoNum', t: 'tel', help: 'momoHelp'}, {k: 'sign', l: 'sign', wide: true}],
   collections: [{name: 'bookings', label: 'booking', fields: [
@@ -129,7 +134,7 @@ App.register({
     {k: 'from', l: 'from', list: true}, {k: 'to', l: 'to', list: true}, {k: 'goods', l: 'goods', list: true}, {k: 'qty', l: 'qty'},
     {k: 'pay', l: 'pay', t: 'select', opts: PAY}, {k: 'price', l: 'price', t: 'money', list: true}, {k: 'status', l: 'status', t: 'select', opts: RS, list: true},
     {k: 'ref', l: 'ref', list: true}, {k: 'recv', l: 'recv', t: 'date'}, {k: 'source', l: 'source', t: 'select', opts: [opt('site', 'Site web', 'Website', 'Sito'), opt('phone', 'Téléphone', 'Phone', 'Telefono'), opt('visit', 'Sur place', 'In person', 'Di persona')]},
-    {k: 'lang', l: 'lang', t: 'select', opts: [opt('fr', 'Français'), opt('en', 'English')]}, {k: 'note', l: 'note', t: 'textarea', wide: true}]}],
+    {k: 'lang', l: 'lang', t: 'select', opts: [opt('fr', 'Français'), opt('en', 'English'), opt('it', 'Italiano'), opt('de', 'Deutsch'), opt('zh', '中文')]}, {k: 'note', l: 'note', t: 'textarea', wide: true}]}],
   tabs: [{id: 'plan', l: 'tPlan', title: 'tPlanT', icon: '📅', view: vPlan}, {id: 'imp', l: 'tImp', title: 'tImpT', icon: '📥', view: vImport},
     {id: 'all', l: 'tAll', title: 'tAllT', icon: '☰', view: () => { const lv = App.listView('bookings', {sort: 'date', dir: -1, filterBy: 'status', newRec: () => ({date: App.today(), recv: App.today(), status: 'new', source: 'phone', lang: 'fr', slot: 'morn', pay: 'momo'}), rowClass: b => !active(b) ? 'ex' : ''});
       return {html: lv.html, bind(root) { lv.bind(root); root.querySelectorAll('tr[data-id]').forEach(tr => { tr.onclick = () => bookView(tr.dataset.id); }); }}; }}],
