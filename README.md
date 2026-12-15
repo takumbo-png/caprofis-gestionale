@@ -1,7 +1,7 @@
 # CAPROFIS – Gestionale
 
 App web installabile (PWA) per il telefono, in francese, inglese e italiano. Funziona anche senza rete.
-19 sezioni: attività dell'oggetto sociale (A–I) e gestione (presenze, cassa, vendite, acquisti, mezzi e GPS, prenotazioni, scadenze, documenti, progetti, comunicazione).
+20 sezioni: attività dell'oggetto sociale (A–I) e gestione (amministrazione: autorizzazioni, pratiche, delibere, deleghe, registri; presenze, cassa, vendite, acquisti, mezzi e GPS, prenotazioni, scadenze, documenti, progetti, comunicazione).
 
 **Aprire l'app:** https://takumbo-png.github.io/caprofis-gestionale/
 
@@ -9,3 +9,6 @@ Ogni sezione ha una **Galleria** (🖼): foto dalla fotocamera e file di ogni ti
 
 I dati restano sul telefono (IndexedDB). Questo repository contiene solo il codice: nessun dato aziendale.
 Installazione: apri il link in Chrome (Android) → menu ⋮ → «Installa app» / «Aggiungi a schermata Home». Su iPhone: Safari → Condividi → «Aggiungi a Home».
+
+## Logo
+Il logo CAPROFIS (`logo.svg`, `logo_orizzontale.svg`, icone) contiene la carta di Baméka ricavata da dati © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (licenza ODbL) e l'ape del logo PolyAgriNova, usata con l'autorizzazione del titolare di PolyAgriNova. Il logo non è coperto da una licenza libera: non riutilizzarlo senza autorizzazione di CAPROFIS SARL.
