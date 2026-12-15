@@ -101,7 +101,7 @@ const App = {
   uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); },
   async upsert(coll, rec) {
     const arr = App.data[coll]; rec._u = Date.now();
-    if (!rec.id) { rec.id = App.uid(); rec._c = rec._u; arr.push(rec); }
+    if (!rec.id || rec._pend) { delete rec._pend; rec.id = rec.id || App.uid(); rec._c = rec._u; arr.push(rec); }
     else { const i = arr.findIndex(x => x.id === rec.id); if (i >= 0) arr[i] = rec; else arr.push(rec); }
     await App.persist(coll); return rec;
   },
@@ -147,7 +147,7 @@ const App = {
     if (onReady) onReady(m.firstElementChild);
     const f = m.querySelector('input,select,textarea,button'); if (f) f.focus();
   },
-  closeModal() { const m = App.$('#modal'); m.hidden = true; m.innerHTML = ''; },
+  closeModal() { const m = App.$('#modal'); m.hidden = true; m.innerHTML = ''; if (App._onClose) { const f = App._onClose; App._onClose = null; f(); } },
   ask(msg) {
     return new Promise(res => {
       App.modal(`<p class="q">${App.esc(msg)}</p><div class="row end"><button class="ghost" data-a="0">${App.t('cancel')}</button><button class="danger" data-a="1">${App.t('yes')}</button></div>`,
@@ -176,10 +176,10 @@ const App = {
     const c = App.mod.collections.find(x => x.name === coll); rec = rec ? {...rec} : {};
     const fields = c.fields.filter(f => !f.calc);
     App.modal(`<form class="frm"><h2>${App.esc(App.t(rec.id ? 'edit' : 'add'))} – ${App.esc(App.t(c.label))}</h2>
-      <div class="grid">${fields.map(f => App.fieldInput(f, rec[f.k])).join('')}</div>
+      <div class="grid">${fields.map(f => App.fieldInput(f, rec[f.k])).join('')}</div>${App.Files ? App.Files.formSlot() : ''}
       <div class="row end">${rec.id ? `<button type="button" class="danger left" data-del>${App.t('del')}</button>` : ''}
       <button type="button" class="ghost" data-x>${App.t('cancel')}</button><button class="pri">${App.t('save')}</button></div></form>`, s => {
-      const fm = s.querySelector('form');
+      const fm = s.querySelector('form'), att = App.Files ? App.Files.formBind(s, coll, rec) : null;
       s.querySelector('[data-x]').onclick = App.closeModal;
       const d = s.querySelector('[data-del]');
       if (d) d.onclick = async () => { if (await App.ask(App.t('confirmDel'))) { await App.remove(coll, rec.id); App.render(); } };
@@ -191,7 +191,7 @@ const App = {
           rec[f.k] = v;
         }
         if (opts.before) { const err = opts.before(rec); if (err) { App.toast(err); return; } }
-        await App.upsert(coll, rec); App.closeModal(); App.toast(App.t('saved')); App.render();
+        if (att) att.saved = true; await App.upsert(coll, rec); App.closeModal(); App.toast(App.t('saved')); App.render();
       };
     });
   },
@@ -282,7 +282,7 @@ const App = {
 
   /* ---------- fichiers ---------- */
   download(name, text, mime) {
-    const blob = new Blob([text], {type: mime}); const a = document.createElement('a');
+    const blob = text instanceof Blob ? text : new Blob([text], {type: mime}); const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
   },
@@ -298,7 +298,7 @@ const App = {
   },
   backupObj() { return {app: 'CAPROFIS', module: App.mod.id, version: App.mod.version, at: new Date().toISOString(), settings: App.settings, data: App.data}; },
   async exportJson(share) {
-    const name = `CAPROFIS_${App.mod.code}_backup_${App.today()}.json`, txt = JSON.stringify(App.backupObj());
+    const name = `CAPROFIS_${App.mod.code}_backup_${App.today()}.json`, txt = App.Files ? await App.Files.backupBlob(App.backupObj(), App.mod.id) : JSON.stringify(App.backupObj());
     if (share && navigator.canShare) {
       const file = new File([txt], name, {type: 'application/json'});
       if (navigator.canShare({files: [file]})) { try { await navigator.share({files: [file], title: name}); await App.setSetting('_lastBackup', App.today()); App.render(); return; } catch (e) { if (e.name === 'AbortError') return; } }
@@ -323,7 +323,7 @@ const App = {
       <section class="box"><h3>${App.t('backup')}</h3><p class="warn">${App.t('backupWarn')}</p>
       <p>${App.t('lastBackup')}: <b>${App.esc(App.S('_lastBackup') ? App.fdate(App.S('_lastBackup')) : App.t('never'))}</b></p>
       <div class="row wrap"><button class="pri" data-b="share">${App.t('shareBackup')}</button><button class="ghost" data-b="dl">${App.t('exportJson')}</button>
-      <label class="ghost btn">${App.t('importJson')}<input type="file" accept="application/json,.json" hidden></label></div></section>
+      <label class="ghost btn">${App.t('importJson')}<input type="file" accept="application/json,.json" hidden></label></div>${App.Files ? App.Files.bkCheck('bkf_m') : ''}</section>
       ${(App.mod.presets || []).length ? `<section class="box"><h3>${App.t('presets')}</h3><p class="muted">${App.t('presetsHelp')}</p><div class="row wrap">${App.mod.presets.map((p, i) => `<button class="ghost" data-p="${i}">${App.esc(App.t(p.l))}</button>`).join('')}</div></section>` : ''}
       <section class="box"><p class="muted">${App.t('standalone')} ${App.t('version')} ${App.esc(App.mod.version)}</p>
       <button class="danger" data-b="wipe">${App.t('wipe')}</button></section>`,
@@ -334,11 +334,12 @@ const App = {
           for (const f of extra) { let v = fm.elements[f.k].value.trim(); if ((f.t === 'num' || f.t === 'money') && v !== '') v = +v; App.settings[f.k] = v; }
           await App.persist('settings'); App.applyLang(); App.toast(App.t('saved')); App.render();
         };
+        if (App.Files) App.Files.bkBind(root, 'bkf_m', App.mod.id);
         root.querySelector('[data-b=share]').onclick = () => App.exportJson(true);
         root.querySelector('[data-b=dl]').onclick = () => App.exportJson(false);
         root.querySelector('input[type=file]').onchange = e => { if (e.target.files[0]) App.restoreAll(e.target.files[0]); };
         root.querySelectorAll('[data-p]').forEach(b => b.onclick = async () => { const p = App.mod.presets[+b.dataset.p]; if (!(await App.ask(App.t(p.l) + ' ?'))) return; const n = await App.loadPreset(p); App.toast(`+${n}`); App.render(); });
-        root.querySelector('[data-b=wipe]').onclick = async () => { if (await App.ask(App.t('wipeConfirm'))) { for (const c of App.mod.collections) { App.data[c.name] = []; await App.persist(c.name); } App.toast(App.t('wiped')); App.render(); } };
+        root.querySelector('[data-b=wipe]').onclick = async () => { if (await App.ask(App.t('wipeConfirm'))) { for (const c of App.mod.collections) { App.data[c.name] = []; await App.persist(c.name); } if (App.Files) await App.Files.wipeMod(App.mod.id); App.toast(App.t('wiped')); App.render(); } };
       }};
   },
 
@@ -362,7 +363,7 @@ const App = {
     App.$('#lang').value = App.lang;
   },
   enabled() { const off = App.g.off || []; return App.mods.filter(m => !off.includes(m.id)); },
-  tabs() { return [...App.mod.tabs, {id: 'settings', l: 'settings', admin: true, icon: '⚙', view: App.settingsView}]; },
+  tabs() { return [...App.mod.tabs, ...(App.Files && !App.mod.noFiles ? [App.Files.tab()] : []), {id: 'settings', l: 'settings', admin: true, icon: '⚙', view: App.settingsView}]; },
   async route() {
     const [mid, tid] = location.hash.slice(1).split('/');
     const def = App.mods.find(m => m.id === mid);
@@ -427,13 +428,15 @@ const App = {
       <div class="row end"><button class="pri">${App.t('save')}</button></div></form>
       <section class="box"><h3>${App.t('backupAll')}</h3><p class="warn">${App.t('backupWarn')}</p>
       <div class="row wrap"><button class="pri" data-b="share">${App.t('shareBackup')}</button><button class="ghost" data-b="dl">${App.t('exportJson')}</button>
-      <label class="ghost btn">${App.t('importJson')}<input type="file" accept="application/json,.json" hidden></label></div></section>
+      <label class="ghost btn">${App.t('importJson')}<input type="file" accept="application/json,.json" hidden></label></div>${App.Files ? App.Files.bkCheck('bkf_g') : ''}</section>
+      ${App.Files ? App.Files.settingsBox() : ''}
       <section class="box"><h3>${App.t('install')}</h3><p>${App.t('installHelp')}</p></section>`;
     const fm = main.querySelector('form'); fm.querySelector('#s_lang').value = App.lang;
     fm.onsubmit = async e => { e.preventDefault();
       App.g.lang = fm.querySelector('#s_lang').value; App.g.company = fm.elements.company.value.trim(); App.g.mgrPin = fm.elements.mgrPin.value.trim();
       App.g.off = App.mods.filter(m => !fm.elements['on_' + m.id].checked).map(m => m.id); App.g.lockAll = App.mods.filter(m => fm.elements['lk_' + m.id].checked).map(m => m.id);
       await App.saveG(); App.applyLang(); App.toast(App.t('saved')); App.home(); };
+    if (App.Files) { App.Files.bkBind(main, 'bkf_g'); App.Files.settingsBind(main); }
     main.querySelector('[data-b=share]').onclick = () => App.backupAll(true);
     main.querySelector('[data-b=dl]').onclick = () => App.backupAll(false);
     main.querySelector('input[type=file]').onchange = e => { if (e.target.files[0]) App.restoreAll(e.target.files[0]); };
@@ -441,7 +444,7 @@ const App = {
   async backupAll(share) {
     const o = {app: 'CAPROFIS', module: '*', at: new Date().toISOString(), g: {...App.g, mgrPin: undefined}, mods: {}};
     for (const m of App.mods) o.mods[m.id] = await App.readMod(m);
-    const name = `CAPROFIS_GESTIONALE_backup_${App.today()}.json`, txt = JSON.stringify(o);
+    const name = `CAPROFIS_GESTIONALE_backup_${App.today()}.json`, txt = App.Files ? await App.Files.backupBlob(o, null) : JSON.stringify(o);
     App.g._lastBackup = App.today(); await App.saveG();
     if (share && navigator.canShare) { const file = new File([txt], name, {type: 'application/json'});
       if (navigator.canShare({files: [file]})) { try { await navigator.share({files: [file], title: name}); App.home(); return; } catch (e) { if (e.name === 'AbortError') return; } } }
@@ -451,6 +454,7 @@ const App = {
     try { const o = JSON.parse(await file.text()); if (o.app !== 'CAPROFIS') throw 0;
       if (o.module === '*') { if (!(await App.ask(App.t('restoreAllQ')))) return; for (const m of App.mods) if (o.mods[m.id]) await App.writeMod(m, o.mods[m.id]); }
       else { const m = App.mods.find(x => x.id === o.module); if (!m) throw 0; await App.writeMod(m, o); }
+      if (App.Files && o.files) await App.Files.restore(o.files);
       App.g._started = 1; await App.saveG(); App.mod = null; App.toast(App.t('importDone')); App.route();
     } catch (e) { App.toast(App.t('importBad')); }
   },
