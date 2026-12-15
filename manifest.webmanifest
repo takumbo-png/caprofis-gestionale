@@ -6,7 +6,7 @@
  "scope": "./",
  "display": "standalone",
  "background_color": "#fbfbf2",
- "theme_color": "#13242e",
+ "theme_color": "#1F5E30",
  "lang": "fr",
  "id": "caprofis-gestionale",
  "icons": [
@@ -20,6 +20,11 @@
    "sizes": "512x512",
    "type": "image/png",
    "purpose": "any maskable"
+  },
+  {
+   "src": "logo.svg",
+   "sizes": "any",
+   "type": "image/svg+xml"
   }
  ]
 }

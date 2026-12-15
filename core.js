@@ -46,6 +46,10 @@ const opt = (v, fr, en, it) => ({v, l: {fr, en: en ?? fr, it: it ?? fr}});
 const PROJECTS = [{v: 'CAP-GEN', l: 'CAP-GEN – CAPROFIS'}, {v: 'CAP-TRI', l: 'CAP-TRI – Tricycle'}, {v: 'CAP-PAN', l: 'CAP-PAN – PolyAgriNova'}];
 const STATUS = [opt('todo', 'À faire', 'To do', 'Da fare'), opt('doing', 'En cours', 'In progress', 'In corso'), opt('wait', 'En attente', 'On hold', 'In attesa'), opt('done', 'Fait', 'Done', 'Fatto'), opt('cancel', 'Annulé', 'Cancelled', 'Annullato')];
 const SHELL_I18N = tri({
+  instT: ['Installer l\'application sur ce téléphone', 'Install the app on this phone', 'Installa l\'app su questo telefono'],
+  instBtn: ['📲 Installer l\'application', '📲 Install the app', '📲 Installa l\'app'],
+  instIos: ['Sur iPhone : ouvrez cette page dans Safari, touchez Partager (carré avec flèche) puis « Sur l\'écran d\'accueil ».', 'On iPhone: open this page in Safari, tap Share (square with arrow), then “Add to Home Screen”.', 'Su iPhone: apri questa pagina in Safari, tocca Condividi (quadrato con freccia) e poi «Aggiungi alla schermata Home».'],
+  instMan: ['Sur Android : ouvrez cette page dans Chrome, touchez le menu ⋮ en haut à droite puis « Installer l\'application » ou « Ajouter à l\'écran d\'accueil ».', 'On Android: open this page in Chrome, tap the ⋮ menu at the top right, then “Install app” or “Add to Home screen”.', 'Su Android: apri questa pagina in Chrome, tocca il menu ⋮ in alto a destra e poi «Installa app» o «Aggiungi a schermata Home».'],
   shellName: ['CAPROFIS Gestion', 'CAPROFIS Manager', 'CAPROFIS Gestionale'], homeT: ['Gestionnaire CAPROFIS', 'CAPROFIS manager', 'Gestionale CAPROFIS'],
   homeSub: ['Choisissez une section. Chaque section garde ses propres données et fonctionne seule.', 'Pick a section. Each section keeps its own data and works on its own.', 'Scegli una sezione. Ogni sezione ha i propri dati e funziona da sola.'],
   gSettings: ['Réglages généraux', 'General settings', 'Impostazioni generali'], gSettingsD: ['Langue, sections, code, sauvegarde', 'Language, sections, code, backup', 'Lingua, sezioni, codice, backup'],
@@ -97,7 +101,7 @@ const App = {
   uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); },
   async upsert(coll, rec) {
     const arr = App.data[coll]; rec._u = Date.now();
-    if (!rec.id) { rec.id = App.uid(); rec._c = rec._u; arr.push(rec); }
+    if (!rec.id || rec._pend) { delete rec._pend; rec.id = rec.id || App.uid(); rec._c = rec._u; arr.push(rec); }
     else { const i = arr.findIndex(x => x.id === rec.id); if (i >= 0) arr[i] = rec; else arr.push(rec); }
     await App.persist(coll); return rec;
   },
@@ -143,7 +147,7 @@ const App = {
     if (onReady) onReady(m.firstElementChild);
     const f = m.querySelector('input,select,textarea,button'); if (f) f.focus();
   },
-  closeModal() { const m = App.$('#modal'); m.hidden = true; m.innerHTML = ''; },
+  closeModal() { const m = App.$('#modal'); m.hidden = true; m.innerHTML = ''; if (App._onClose) { const f = App._onClose; App._onClose = null; f(); } },
   ask(msg) {
     return new Promise(res => {
       App.modal(`<p class="q">${App.esc(msg)}</p><div class="row end"><button class="ghost" data-a="0">${App.t('cancel')}</button><button class="danger" data-a="1">${App.t('yes')}</button></div>`,
@@ -172,10 +176,10 @@ const App = {
     const c = App.mod.collections.find(x => x.name === coll); rec = rec ? {...rec} : {};
     const fields = c.fields.filter(f => !f.calc);
     App.modal(`<form class="frm"><h2>${App.esc(App.t(rec.id ? 'edit' : 'add'))} – ${App.esc(App.t(c.label))}</h2>
-      <div class="grid">${fields.map(f => App.fieldInput(f, rec[f.k])).join('')}</div>
+      <div class="grid">${fields.map(f => App.fieldInput(f, rec[f.k])).join('')}</div>${App.Files ? App.Files.formSlot() : ''}
       <div class="row end">${rec.id ? `<button type="button" class="danger left" data-del>${App.t('del')}</button>` : ''}
       <button type="button" class="ghost" data-x>${App.t('cancel')}</button><button class="pri">${App.t('save')}</button></div></form>`, s => {
-      const fm = s.querySelector('form');
+      const fm = s.querySelector('form'), att = App.Files ? App.Files.formBind(s, coll, rec) : null;
       s.querySelector('[data-x]').onclick = App.closeModal;
       const d = s.querySelector('[data-del]');
       if (d) d.onclick = async () => { if (await App.ask(App.t('confirmDel'))) { await App.remove(coll, rec.id); App.render(); } };
@@ -187,7 +191,7 @@ const App = {
           rec[f.k] = v;
         }
         if (opts.before) { const err = opts.before(rec); if (err) { App.toast(err); return; } }
-        await App.upsert(coll, rec); App.closeModal(); App.toast(App.t('saved')); App.render();
+        if (att) att.saved = true; await App.upsert(coll, rec); App.closeModal(); App.toast(App.t('saved')); App.render();
       };
     });
   },
@@ -234,8 +238,8 @@ const App = {
   /* section d'activité : synthèse + un onglet liste par registre */
   section(def) {
     const tabs = [];
-    if (def.dash) tabs.push({id: 'dash', l: 'tDash', title: 'tDashT', icon: '◔', view: () => { const d = def.dash(); return {html: App.kpis(d.k || []) + (d.html || '') + (def.reg ? `<p class="muted" style="margin-top:16px">${App.t('regNote')}</p>` : ''), bind: root => { root.querySelectorAll('[data-oc]').forEach(x => { const o = () => App.form(x.dataset.oc, App.get(x.dataset.oc, x.dataset.id), (def.formOpts || {})[x.dataset.oc]); x.onclick = o; x.onkeydown = e => { if (e.key === 'Enter') o(); }; }); d.bind && d.bind(root); }}; }});
-    for (const c of def.collections) if (c.tab) tabs.push({id: c.name, l: c.tab.l, title: c.tab.title, icon: c.tab.icon, view: c.tab.view || (() => App.listView(c.name, {...c.tab, formOpts: (def.formOpts || {})[c.name]}))});
+    if (def.dash) tabs.push({id: 'dash', l: 'tDash', title: 'tDashT', icon: '◔', admin: !!def.admin, view: () => { const d = def.dash(); return {html: App.kpis(d.k || []) + (d.html || '') + (def.reg ? `<p class="muted" style="margin-top:16px">${App.t('regNote')}</p>` : ''), bind: root => { root.querySelectorAll('[data-oc]').forEach(x => { const o = () => App.form(x.dataset.oc, App.get(x.dataset.oc, x.dataset.id), (def.formOpts || {})[x.dataset.oc]); x.onclick = o; x.onkeydown = e => { if (e.key === 'Enter') o(); }; }); d.bind && d.bind(root); }}; }});
+    for (const c of def.collections) if (c.tab) tabs.push({id: c.name, l: c.tab.l, title: c.tab.title, icon: c.tab.icon, admin: !!(def.admin || c.tab.admin), view: c.tab.view || (() => App.listView(c.name, {...c.tab, formOpts: (def.formOpts || {})[c.name]}))});
     def.tabs = [...tabs, ...(def.extraTabs || [])];
     def.i18n = tri({tDash: ['Synthèse', 'Overview', 'Riepilogo'], regNote: ['Activité soumise le cas échéant à autorisation : vérifier la matrice des autorisations (11-AUT-02) avant de démarrer.', 'This activity may need a permit: check the permits matrix (11-AUT-02) before starting.', 'Attività eventualmente soggetta ad autorizzazione: verificare la matrice delle autorizzazioni (11-AUT-02) prima di iniziare.'], ...def.L});
     App.register(def);
@@ -268,13 +272,17 @@ const App = {
   /* impression (facture, reçu, fiche) : le navigateur propose aussi « Enregistrer en PDF » */
   print(html, ticket) {
     let pr = App.$('#print'); if (!pr) { pr = document.createElement('div'); pr.id = 'print'; document.body.appendChild(pr); }
-    pr.className = ticket ? 'ticket' : ''; pr.innerHTML = html; setTimeout(() => window.print(), 50);
+    pr.className = ticket ? 'ticket' : '';
+    // logo CAPROFIS en tête (horizontal sur A4, rond sur ticket) ; la carte du logo vient d'OpenStreetMap (attribution ODbL)
+    pr.innerHTML = `<img class="plogo" src="${ticket ? 'logo.svg' : 'logo_orizzontale.svg'}" alt="CAPROFIS SARL">` + html + '<div class="posm">Logo : carte © OpenStreetMap contributors (ODbL)</div>';
+    const im = pr.querySelector('.plogo'); let done = false; const go = () => { if (!done) { done = true; window.print(); } };
+    if (im.complete) setTimeout(go, 50); else { im.onload = im.onerror = () => setTimeout(go, 50); setTimeout(go, 1500); }
   },
   seq(arr, field, prefix) { const n = arr.map(x => String(x[field] || '')).filter(v => v.startsWith(prefix)).map(v => +v.slice(prefix.length) || 0); return prefix + String((n.length ? Math.max(...n) : 0) + 1).padStart(3, '0'); },
 
   /* ---------- fichiers ---------- */
   download(name, text, mime) {
-    const blob = new Blob([text], {type: mime}); const a = document.createElement('a');
+    const blob = text instanceof Blob ? text : new Blob([text], {type: mime}); const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
   },
@@ -290,7 +298,7 @@ const App = {
   },
   backupObj() { return {app: 'CAPROFIS', module: App.mod.id, version: App.mod.version, at: new Date().toISOString(), settings: App.settings, data: App.data}; },
   async exportJson(share) {
-    const name = `CAPROFIS_${App.mod.code}_backup_${App.today()}.json`, txt = JSON.stringify(App.backupObj());
+    const name = `CAPROFIS_${App.mod.code}_backup_${App.today()}.json`, txt = App.Files ? await App.Files.backupBlob(App.backupObj(), App.mod.id) : JSON.stringify(App.backupObj());
     if (share && navigator.canShare) {
       const file = new File([txt], name, {type: 'application/json'});
       if (navigator.canShare({files: [file]})) { try { await navigator.share({files: [file], title: name}); await App.setSetting('_lastBackup', App.today()); App.render(); return; } catch (e) { if (e.name === 'AbortError') return; } }
@@ -315,7 +323,7 @@ const App = {
       <section class="box"><h3>${App.t('backup')}</h3><p class="warn">${App.t('backupWarn')}</p>
       <p>${App.t('lastBackup')}: <b>${App.esc(App.S('_lastBackup') ? App.fdate(App.S('_lastBackup')) : App.t('never'))}</b></p>
       <div class="row wrap"><button class="pri" data-b="share">${App.t('shareBackup')}</button><button class="ghost" data-b="dl">${App.t('exportJson')}</button>
-      <label class="ghost btn">${App.t('importJson')}<input type="file" accept="application/json,.json" hidden></label></div></section>
+      <label class="ghost btn">${App.t('importJson')}<input type="file" accept="application/json,.json" hidden></label></div>${App.Files ? App.Files.bkCheck('bkf_m') : ''}</section>
       ${(App.mod.presets || []).length ? `<section class="box"><h3>${App.t('presets')}</h3><p class="muted">${App.t('presetsHelp')}</p><div class="row wrap">${App.mod.presets.map((p, i) => `<button class="ghost" data-p="${i}">${App.esc(App.t(p.l))}</button>`).join('')}</div></section>` : ''}
       <section class="box"><p class="muted">${App.t('standalone')} ${App.t('version')} ${App.esc(App.mod.version)}</p>
       <button class="danger" data-b="wipe">${App.t('wipe')}</button></section>`,
@@ -326,11 +334,12 @@ const App = {
           for (const f of extra) { let v = fm.elements[f.k].value.trim(); if ((f.t === 'num' || f.t === 'money') && v !== '') v = +v; App.settings[f.k] = v; }
           await App.persist('settings'); App.applyLang(); App.toast(App.t('saved')); App.render();
         };
+        if (App.Files) App.Files.bkBind(root, 'bkf_m', App.mod.id);
         root.querySelector('[data-b=share]').onclick = () => App.exportJson(true);
         root.querySelector('[data-b=dl]').onclick = () => App.exportJson(false);
         root.querySelector('input[type=file]').onchange = e => { if (e.target.files[0]) App.restoreAll(e.target.files[0]); };
         root.querySelectorAll('[data-p]').forEach(b => b.onclick = async () => { const p = App.mod.presets[+b.dataset.p]; if (!(await App.ask(App.t(p.l) + ' ?'))) return; const n = await App.loadPreset(p); App.toast(`+${n}`); App.render(); });
-        root.querySelector('[data-b=wipe]').onclick = async () => { if (await App.ask(App.t('wipeConfirm'))) { for (const c of App.mod.collections) { App.data[c.name] = []; await App.persist(c.name); } App.toast(App.t('wiped')); App.render(); } };
+        root.querySelector('[data-b=wipe]').onclick = async () => { if (await App.ask(App.t('wipeConfirm'))) { for (const c of App.mod.collections) { App.data[c.name] = []; await App.persist(c.name); } if (App.Files) await App.Files.wipeMod(App.mod.id); App.toast(App.t('wiped')); App.render(); } };
       }};
   },
 
@@ -354,7 +363,7 @@ const App = {
     App.$('#lang').value = App.lang;
   },
   enabled() { const off = App.g.off || []; return App.mods.filter(m => !off.includes(m.id)); },
-  tabs() { return [...App.mod.tabs, {id: 'settings', l: 'settings', admin: true, icon: '⚙', view: App.settingsView}]; },
+  tabs() { return [...App.mod.tabs, ...(App.Files && !App.mod.noFiles ? [App.Files.tab()] : []), {id: 'settings', l: 'settings', admin: true, icon: '⚙', view: App.settingsView}]; },
   async route() {
     const [mid, tid] = location.hash.slice(1).split('/');
     const def = App.mods.find(m => m.id === mid);
@@ -390,12 +399,20 @@ const App = {
     if (pos != null) { const q = main.querySelector('.q'); if (q) { q.focus(); q.setSelectionRange(pos, pos); } }
     App.$('#lockbtn').hidden = !(pin && App.unlocked);
   },
+  /* installation sur le téléphone : bouton (Android/Chrome) ou instructions (iPhone, autres navigateurs) */
+  installed() { return matchMedia('(display-mode: standalone)').matches || navigator.standalone === true; },
+  instBox() {
+    if (App.installed() || location.protocol === 'file:') return '';
+    const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const body = App.instEvt ? `<button type="button" id="instbtn">${App.t('instBtn')}</button>` : `<p>${App.t(ios ? 'instIos' : 'instMan')}</p>`;
+    return `<section class="box inst"><b>${App.t('instT')}</b>${body}</section>`;
+  },
   home() {
     App.$('#home').hidden = true; App.$('#nav').hidden = true; App.$('#lockbtn').hidden = !(App.g.mgrPin && App.unlocked);
     const ms = App.enabled(), gs = location.hash === '#settings';
     const main = App.$('#main');
     if (gs) return App.globalSettings(main);
-    main.innerHTML = `<h1>${App.t('homeT')}</h1><p class="muted">${App.t('homeSub')}</p>
+    main.innerHTML = `<h1>${App.t('homeT')}</h1><p class="muted">${App.t('homeSub')}</p>${App.instBox()}
       ${[['act', 'grpAct'], ['', 'grpMgmt']].map(([g, k]) => { const xs = ms.filter(m => (m.group || '') === g); return xs.length ? `<h2 class="grp">${App.t(k)}</h2><div class="tiles">${xs.map(m => `<a class="tile" href="#${m.id}" style="--c:${m.color || 'var(--acc)'}"><span class="ic" aria-hidden="true">${m.icon || '■'}</span><b>${App.esc(App.tl(m.title))}</b><small>${App.esc(App.tl(m.desc))}</small></a>`).join('')}</div>` : ''; }).join('')}
       <div class="tiles" style="margin-top:12px"><a class="tile set" href="#settings"><span class="ic" aria-hidden="true">⚙</span><b>${App.t('gSettings')}</b><small>${App.t('gSettingsD')}</small></a></div>
       ${App.g._started ? '' : `<p class="box">${App.t('firstUse')} <a href="#settings">${App.t('gSettings')}</a></p>`}
@@ -411,13 +428,15 @@ const App = {
       <div class="row end"><button class="pri">${App.t('save')}</button></div></form>
       <section class="box"><h3>${App.t('backupAll')}</h3><p class="warn">${App.t('backupWarn')}</p>
       <div class="row wrap"><button class="pri" data-b="share">${App.t('shareBackup')}</button><button class="ghost" data-b="dl">${App.t('exportJson')}</button>
-      <label class="ghost btn">${App.t('importJson')}<input type="file" accept="application/json,.json" hidden></label></div></section>
+      <label class="ghost btn">${App.t('importJson')}<input type="file" accept="application/json,.json" hidden></label></div>${App.Files ? App.Files.bkCheck('bkf_g') : ''}</section>
+      ${App.Files ? App.Files.settingsBox() : ''}
       <section class="box"><h3>${App.t('install')}</h3><p>${App.t('installHelp')}</p></section>`;
     const fm = main.querySelector('form'); fm.querySelector('#s_lang').value = App.lang;
     fm.onsubmit = async e => { e.preventDefault();
       App.g.lang = fm.querySelector('#s_lang').value; App.g.company = fm.elements.company.value.trim(); App.g.mgrPin = fm.elements.mgrPin.value.trim();
       App.g.off = App.mods.filter(m => !fm.elements['on_' + m.id].checked).map(m => m.id); App.g.lockAll = App.mods.filter(m => fm.elements['lk_' + m.id].checked).map(m => m.id);
       await App.saveG(); App.applyLang(); App.toast(App.t('saved')); App.home(); };
+    if (App.Files) { App.Files.bkBind(main, 'bkf_g'); App.Files.settingsBind(main); }
     main.querySelector('[data-b=share]').onclick = () => App.backupAll(true);
     main.querySelector('[data-b=dl]').onclick = () => App.backupAll(false);
     main.querySelector('input[type=file]').onchange = e => { if (e.target.files[0]) App.restoreAll(e.target.files[0]); };
@@ -425,7 +444,7 @@ const App = {
   async backupAll(share) {
     const o = {app: 'CAPROFIS', module: '*', at: new Date().toISOString(), g: {...App.g, mgrPin: undefined}, mods: {}};
     for (const m of App.mods) o.mods[m.id] = await App.readMod(m);
-    const name = `CAPROFIS_GESTIONALE_backup_${App.today()}.json`, txt = JSON.stringify(o);
+    const name = `CAPROFIS_GESTIONALE_backup_${App.today()}.json`, txt = App.Files ? await App.Files.backupBlob(o, null) : JSON.stringify(o);
     App.g._lastBackup = App.today(); await App.saveG();
     if (share && navigator.canShare) { const file = new File([txt], name, {type: 'application/json'});
       if (navigator.canShare({files: [file]})) { try { await navigator.share({files: [file], title: name}); App.home(); return; } catch (e) { if (e.name === 'AbortError') return; } } }
@@ -435,6 +454,7 @@ const App = {
     try { const o = JSON.parse(await file.text()); if (o.app !== 'CAPROFIS') throw 0;
       if (o.module === '*') { if (!(await App.ask(App.t('restoreAllQ')))) return; for (const m of App.mods) if (o.mods[m.id]) await App.writeMod(m, o.mods[m.id]); }
       else { const m = App.mods.find(x => x.id === o.module); if (!m) throw 0; await App.writeMod(m, o); }
+      if (App.Files && o.files) await App.Files.restore(o.files);
       App.g._started = 1; await App.saveG(); App.mod = null; App.toast(App.t('importDone')); App.route();
     } catch (e) { App.toast(App.t('importBad')); }
   },
@@ -448,6 +468,9 @@ const App = {
     addEventListener('keydown', e => { if (e.key === 'Escape') App.closeModal(); });
     const net = () => { App.$('#net').hidden = navigator.onLine; App.$('#net').textContent = App.t('offline'); };
     addEventListener('online', net); addEventListener('offline', net); net();
+    addEventListener('beforeinstallprompt', e => { e.preventDefault(); App.instEvt = e; if (!App.mod) App.home(); });
+    addEventListener('appinstalled', () => { App.instEvt = null; if (!App.mod) App.home(); });
+    document.addEventListener('click', async e => { if (e.target.id === 'instbtn' && App.instEvt) { const ev = App.instEvt; ev.prompt(); try { await ev.userChoice; } catch (x) {} App.instEvt = null; if (!App.mod) App.home(); } });
     await App.route();
     if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
   }
