@@ -93,3 +93,10 @@ pre.rep{white-space:pre-wrap;font:inherit;background:var(--card);border:1px soli
 .grp{font-size:18px;margin:20px 0 10px;color:var(--mut)}
 
 .box.inst{border:2px solid var(--ok);margin:12px 0}.box.inst b{display:block;margin-bottom:6px}.box.inst p{margin:0}.box.inst button{width:100%;font-size:17px}
+/* section Livraisons */
+.ck.dl{display:flex;gap:10px;align-items:flex-start;padding:8px 10px;border:1px solid var(--line);border-radius:12px;margin:6px 0;background:var(--card)}.ck.dl small{display:block;color:var(--mut)}
+.stops{list-style:none;padding:0;margin:10px 0;display:grid;gap:6px}.stops li{display:grid;grid-template-columns:52px 1fr auto;gap:8px;align-items:start;background:var(--card);border:1px solid var(--line);border-left:6px solid var(--mod);border-radius:12px;padding:8px 10px}
+.stops li small{display:block;color:var(--mut)}.stops li.dep{border-left-color:var(--ok);grid-template-columns:1fr}.stops li.late{border-left-color:var(--bad)}.stops .eta{font-weight:800;font-variant-numeric:tabular-nums}
+.stops .mv{display:flex;gap:4px}.stops .mv button{padding:4px 10px}.stops.run li{grid-template-columns:52px 1fr}.stops li.cur{outline:3px solid var(--mod)}.stops li.ok{border-left-color:var(--ok);opacity:.75}.stops li.ko{border-left-color:var(--bad);opacity:.75}
+.cal{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,150px),1fr));gap:8px}.cd{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px;min-height:84px;cursor:pointer;display:flex;flex-wrap:wrap;gap:4px;align-content:flex-start}
+.cd .cdh{width:100%}.cd small{width:100%;color:var(--mut)}.cd.today{outline:3px solid var(--mod)}
