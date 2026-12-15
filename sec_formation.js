@@ -11,7 +11,7 @@ const cert = t => {
   const co = App.esc(App.S('company')), ps = pres(t);
   if (!ps.length) { App.toast(App.t('noPres')); return; }
   App.print(ps.map(p => `<div class="cert" style="page-break-after:always;text-align:center;padding:40px 30px;border:3px double #333;margin:10px">
-    <h2 style="margin:0">${co}</h2><h1 style="margin:28px 0 8px">${App.t('certT')}</h1><p>${App.t('certTxt')}</p><h2 style="margin:14px 0">${App.esc(p.name)}</h2>
+    <h2 style="margin:0">${co}</h2>${App.coFull() ? `<p style="margin:4px 0 0">(${App.esc(App.coFull())})</p>` : ''}<h1 style="margin:28px 0 8px">${App.t('certT')}</h1><p>${App.t('certTxt')}</p><h2 style="margin:14px 0">${App.esc(p.name)}</h2>
     <p>${App.t('certAtt')}</p><h3>« ${App.esc(t.title || '')} »</h3><p>${App.esc(t.place || '')} · ${App.fdate(t.date)}${t.hours ? ` · ${App.num(t.hours)} h` : ''}</p>
     <p style="margin-top:50px;display:flex;justify-content:space-around"><span>${App.t('trainer')} : ${App.esc(t.trainer || '')}<br><br>________________</span><span>${App.t('manager')}<br><br>________________</span></p></div>`).join(''));
 };

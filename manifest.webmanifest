@@ -1,7 +1,7 @@
 {
  "name": "CAPROFIS Gestionale",
  "short_name": "CAPROFIS",
- "description": "Gestionnaire CAPROFIS SARL – FR/EN/IT, hors ligne.",
+ "description": "Gestionnaire CAPROFIS SARL (Compagnie Agroalimentaire de Production, de Formation, d’Import-Export et de Services) – FR/EN/IT, hors ligne.",
  "start_url": "./",
  "scope": "./",
  "display": "standalone",

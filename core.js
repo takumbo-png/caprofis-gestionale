@@ -43,6 +43,8 @@ const CORE_I18N = {
 /* {clé:[fr,en,it]} → {fr:{},en:{},it:{}} */
 function tri(o) { const r = {fr: {}, en: {}, it: {}}; for (const [k, v] of Object.entries(o)) { r.fr[k] = v[0]; r.en[k] = v[1] ?? v[0]; r.it[k] = v[2] ?? v[0]; } return r; }
 const opt = (v, fr, en, it) => ({v, l: {fr, en: en ?? fr, it: it ?? fr}});
+// nom complet de la société (statuts, art. Dénomination) – reste en français dans toutes les langues
+const CO_FULL = 'Compagnie Agroalimentaire de Production, de Formation, d’Import-Export et de Services';
 const PROJECTS = [{v: 'CAP-GEN', l: 'CAP-GEN – CAPROFIS'}, {v: 'CAP-TRI', l: 'CAP-TRI – Tricycle'}, {v: 'CAP-PAN', l: 'CAP-PAN – PolyAgriNova'}];
 const STATUS = [opt('todo', 'À faire', 'To do', 'Da fare'), opt('doing', 'En cours', 'In progress', 'In corso'), opt('wait', 'En attente', 'On hold', 'In attesa'), opt('done', 'Fait', 'Done', 'Fatto'), opt('cancel', 'Annulé', 'Cancelled', 'Annullato')];
 const SHELL_I18N = tri({
@@ -112,6 +114,9 @@ const App = {
   },
   get(coll, id) { return (App.data[coll] || []).find(x => x.id === id); },
   async setSetting(k, v) { App.settings[k] = v; await App.persist('settings'); },
+  /* nom complet entre parenthèses, seulement si la société s'appelle toujours CAPROFIS */
+  coFull() { const c = App.g.company || 'CAPROFIS SARL'; return /^CAPROFIS\b/i.test(c) && !/Compagnie/i.test(c) ? CO_FULL : ''; },
+  coHtml(tag) { const c = App.esc(App.g.company || 'CAPROFIS SARL'), f = App.coFull(); return `<${tag || 'b'}>${c}</${tag || 'b'}>` + (f ? ` <span class="cofull">(${App.esc(f)})</span>` : ''); },
   S(k) { if (k === 'company') return App.g.company || 'CAPROFIS SARL'; const d = (App.mod.settingsDefaults || {})[k]; return App.settings[k] ?? d; },
   async saveG() { const keep = App._db; await App.open('global'); await App._tx('readwrite', st => st.put(JSON.parse(JSON.stringify(App.g)), 'g')); App._db = keep; },
   /* lecture d'un autre module sans le quitter (sauvegarde complète) */
@@ -274,7 +279,7 @@ const App = {
     let pr = App.$('#print'); if (!pr) { pr = document.createElement('div'); pr.id = 'print'; document.body.appendChild(pr); }
     pr.className = ticket ? 'ticket' : '';
     // logo CAPROFIS en tête (horizontal sur A4, rond sur ticket) ; la carte du logo vient d'OpenStreetMap (attribution ODbL)
-    pr.innerHTML = `<img class="plogo" src="${ticket ? 'logo.svg' : 'logo_orizzontale.svg'}" alt="CAPROFIS SARL">` + html + '<div class="posm">Logo : carte © OpenStreetMap contributors (ODbL)</div>';
+    pr.innerHTML = `<img class="plogo" src="${ticket ? 'logo.svg' : 'logo_orizzontale.svg'}" alt="CAPROFIS SARL">` + (App.coFull() ? `<div class="pco">${App.coHtml()}</div>` : '') + html + '<div class="posm">Logo : carte © OpenStreetMap contributors (ODbL)</div>';
     const im = pr.querySelector('.plogo'); let done = false; const go = () => { if (!done) { done = true; window.print(); } };
     if (im.complete) setTimeout(go, 50); else { im.onload = im.onerror = () => setTimeout(go, 50); setTimeout(go, 1500); }
   },
@@ -359,7 +364,7 @@ const App = {
     document.documentElement.lang = App.lang;
     document.title = App.mod ? App.t('appName') : App.t('shellName');
     App.$('#appname').textContent = App.mod ? App.t('appName').replace(/^CAPROFIS /, '') : App.t('shellName');
-    App.$('#company').textContent = App.g.company || 'CAPROFIS SARL';
+    App.$('#company').innerHTML = App.coHtml('span');
     App.$('#lang').value = App.lang;
   },
   enabled() { const off = App.g.off || []; return App.mods.filter(m => !off.includes(m.id)); },
@@ -412,7 +417,7 @@ const App = {
     const ms = App.enabled(), gs = location.hash === '#settings';
     const main = App.$('#main');
     if (gs) return App.globalSettings(main);
-    main.innerHTML = `<h1>${App.t('homeT')}</h1><p class="muted">${App.t('homeSub')}</p>${App.instBox()}
+    main.innerHTML = `<h1>${App.t('homeT')}</h1><p class="cohome">${App.coHtml()}</p><p class="muted">${App.t('homeSub')}</p>${App.instBox()}
       ${[['act', 'grpAct'], ['', 'grpMgmt']].map(([g, k]) => { const xs = ms.filter(m => (m.group || '') === g); return xs.length ? `<h2 class="grp">${App.t(k)}</h2><div class="tiles">${xs.map(m => `<a class="tile" href="#${m.id}" style="--c:${m.color || 'var(--acc)'}"><span class="ic" aria-hidden="true">${m.icon || '■'}</span><b>${App.esc(App.tl(m.title))}</b><small>${App.esc(App.tl(m.desc))}</small></a>`).join('')}</div>` : ''; }).join('')}
       <div class="tiles" style="margin-top:12px"><a class="tile set" href="#settings"><span class="ic" aria-hidden="true">⚙</span><b>${App.t('gSettings')}</b><small>${App.t('gSettingsD')}</small></a></div>
       ${App.g._started ? '' : `<p class="box">${App.t('firstUse')} <a href="#settings">${App.t('gSettings')}</a></p>`}
