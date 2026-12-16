@@ -1,7 +1,7 @@
 # CAPROFIS – Gestionale
 
 App web installabile (PWA) per il telefono, in francese, inglese e italiano. Funziona anche senza rete.
-22 sezioni: attività dell'oggetto sociale (A–I) e gestione (amministrazione: autorizzazioni, pratiche, delibere, deleghe, registri; servizio trasporto e navetta, presenze, cassa, vendite, acquisti, mezzi e GPS, consegne e calcolo percorsi (offline), prenotazioni, scadenze, documenti, progetti, comunicazione).
+23 sezioni: attività dell'oggetto sociale (A–I), Accademia CAPROFIS (percorsi formativi di tipo universitario con accesso studenti, ospiti e docenti) e gestione (amministrazione: autorizzazioni, pratiche, delibere, deleghe, registri; servizio trasporto e navetta, presenze, cassa, vendite, acquisti, mezzi e GPS, consegne e calcolo percorsi (offline), prenotazioni, scadenze, documenti, progetti, comunicazione).
 
 **Aprire l'app:** https://takumbo-png.github.io/caprofis-gestionale/
 

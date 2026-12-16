@@ -368,7 +368,7 @@ const App = {
     App.$('#lang').value = App.lang;
   },
   enabled() { const off = App.g.off || []; return App.mods.filter(m => !off.includes(m.id)); },
-  tabs() { return [...App.mod.tabs, ...(App.Files && !App.mod.noFiles ? [App.Files.tab()] : []), {id: 'settings', l: 'settings', admin: true, icon: '⚙', view: App.settingsView}]; },
+  tabs() { const all = [...App.mod.tabs, ...(App.Files && !App.mod.noFiles ? [App.Files.tab()] : []), {id: 'settings', l: 'settings', admin: true, icon: '⚙', view: App.settingsView}]; return App.mod.tabFilter ? App.mod.tabFilter(all) : all; },  // tabFilter : onglets selon le profil (Académie)
   async route() {
     const [mid, tid] = location.hash.slice(1).split('/');
     const def = App.mods.find(m => m.id === mid);
