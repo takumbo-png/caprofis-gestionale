@@ -14,7 +14,7 @@ const CK = [opt('gest', 'Gestionnaire CAPROFIS relié', 'Linked CAPROFIS manager
 const OS = [opt('new', 'Nouvelle', 'New', 'Nuovo'), opt('conf', 'Confirmée au client', 'Confirmed to customer', 'Confermato al cliente'), opt('buy', 'En achat', 'Being purchased', 'In acquisto'),
   opt('ready', 'Au dépôt', 'At the depot', 'Al deposito'), opt('deliv', 'En livraison', 'Out for delivery', 'In consegna'), opt('done', 'Livrée', 'Delivered', 'Consegnato'),
   opt('paid', 'Livrée et payée', 'Delivered and paid', 'Consegnato e pagato'), opt('cancel', 'Annulée', 'Cancelled', 'Annullato')];
-const NS = [opt('open', 'À chercher', 'To search', 'Da cercare'), opt('search', 'Recherche en cours', 'Searching', 'In ricerca'), opt('found', 'Source trouvée', 'Source found', 'Fonte trovata'), opt('no', 'Introuvable', 'Not found', 'Non trovato')];
+const NS = [opt('open', 'À chercher', 'To search', 'Da cercare'), opt('search', 'Recherche en cours', 'Searching', 'In ricerca'), opt('found', 'Source trouvée', 'Source found', 'Fonte trovata'), opt('no', 'Introuvable', 'Not found', 'Non trovato'), opt('arch', 'Archive (déjà cherché)', 'Archive (already searched)', 'Archivio (già cercato)')];
 const MS = [opt('sent', 'Envoyée', 'Sent', 'Inviato'), opt('conf', 'Confirmée par CAPROFIS', 'Confirmed by CAPROFIS', 'Confermato da CAPROFIS'), opt('done', 'Reçue', 'Received', 'Ricevuto'), opt('cancel', 'Annulée', 'Cancelled', 'Annullato')];
 const OPEN = ['new', 'conf', 'buy', 'ready', 'deliv'];
 const CODE = /#CPO1\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)/i;   // #CPO1 <réf> <code client|-> <date souhaitée|-> <code×qté;code×qté…>
@@ -65,17 +65,21 @@ function parse(text) {
       const items = m[4].split(';').map(x => x.match(/^(.+?)x(\d+(?:[.,]\d+)?)$/i)).filter(Boolean).map(x => ({code: x[1], qty: +x[2].replace(',', '.')}));
       out.push({...cur, ref: m[1], code: m[2] === '-' ? '' : m[2], wanted: /^\d{4}-\d{2}-\d{2}$/.test(m[3]) ? m[3] : '', items}); cur = {}; continue;
     }
+    const x = readCpe(line); if (x) { (cur.abr ||= {})[x.code.toLowerCase()] = x; continue; }
     const k = line.match(/^\s*\*?\s*([\p{L} ]{1,14}?)\s*[:：]\s*(.*)$/u);
     if (k) { const key = KEYS[norm(k[1]).replace(/\s/g, '')]; if (key) cur[key] = k[2].trim(); }
   }
   return out;
 }
+/* produit hors catalogue demandé par un gestionnaire relié (fenêtre « Commander à CAPROFIS ») : code DEM-<nom>, ajouté tout seul aux « Recherches » */
+const DEM = /^DEM-/i;
+async function addNeeds(o) { for (const [i, l] of (o.lines || []).filter(l => EST.test(l.code || '')).entries()) await addAbroad(o, l, i); for (const [i, l] of (o.lines || []).filter(l => DEM.test(l.code || '') && !EST.test(l.code)).entries()) await App.upsert('needs', {...(o.srv ? {id: `srv${o.srv}-${i}`, _c: Date.now()} : {}), date: o.date, what: l.name, qty: String(l.qty), who: `${cliName(o)} · ${o.num}`, status: 'open'}); }
 /* commande importée → fiche de commande avec les prix CAPROFIS actuels */
 function toOrder(p, src) {
   const cl = App.data.clients.find(c => p.code && (c.code || '').toLowerCase() === p.code.toLowerCase()) || App.data.clients.find(c => p.tel && c.phone && c.phone.replace(/\D/g, '').endsWith(p.tel.replace(/\D/g, '').slice(-8)));
   const missing = [];
   const lines = p.items.map(i => { const pr = App.data.products.find(x => (x.code || '').toLowerCase() === i.code.toLowerCase());
-    if (!pr) { missing.push(i.code); return {code: i.code, name: i.code, unit: '', qty: i.qty, price: 0, cost: 0}; }
+    if (!pr) { if (!EST.test(i.code)) missing.push(i.code); return {code: i.code, name: DEM.test(i.code) ? i.code.replace(EST, '').replace(DEM, '').replace(/-+/g, ' ') : i.code, unit: '', qty: i.qty, price: 0, cost: 0, ...(EST.test(i.code) ? {abr: (p.abr || {})[i.code.toLowerCase()] || readCpe(i.det) || {}} : {})}; }
     return {pid: pr.id, code: pr.code, name: pr.name, unit: pr.unit || '', qty: i.qty, price: price(pr, cl), cost: cost(pr)}; });
   return {date: App.today(), ref: p.ref, client: cl ? cl.id : '', clientName: cl ? '' : (p.name || p.code || p.tel || App.t('unknownCli')), phone: p.tel || (cl || {}).phone || '', addr: p.addr || (cl || {}).addr || (cl || {}).city || '',
     wanted: p.wanted || '', status: 'new', lines, fee: App.S('delFee') === '' ? '' : +App.S('delFee'), note: [p.note, missing.length ? `${App.t('unknownCodes')} ${missing.join(', ')}` : ''].filter(Boolean).join(' · '), src};
@@ -121,10 +125,113 @@ async function toVentes(o) {
   App.toast(App.t('invMade') + ' ' + num); App.closeModal(); App.render();
 }
 
+/* ---------- commandes à l'étranger (1.1) : article demandé → prix vu sur le site → coût rendu au Cameroun → délai → client ou magasin ----------
+   Les sites ne donnent pas leurs prix à une page web : le lien ouvre la recherche, prix et poids sont saisis à la main. Rien n'est commandé ni payé d'ici. */
+const E = encodeURIComponent;
+const SITES = [['CN', 'Temu', q => `https://www.temu.com/search_result.html?search_key=${E(q)}`], ['CN', 'AliExpress', q => `https://www.aliexpress.com/wholesale?SearchText=${E(q)}`], ['CN', 'Alibaba', q => `https://www.alibaba.com/trade/search?SearchText=${E(q)}`],
+  ['CN', 'Made-in-China', q => `https://www.made-in-china.com/products-search/hot-china-products/${E(q.trim().replace(/[\s/]+/g, '_'))}.html`], ['IN', 'IndiaMART Export', q => `https://export.indiamart.com/search.php?ss=${E(q)}`], ['IN', 'TradeIndia', q => `https://www.tradeindia.com/search.html?keyword=${E(q)}`],
+  ['IN', 'ExportersIndia', q => `https://www.exportersindia.com/search.php?term=${E(q)}`], ['IN', 'Flipkart', q => `https://www.flipkart.com/search?q=${E(q)}`], ['IN', 'Amazon India', q => `https://www.amazon.in/s?k=${E(q)}`]];
+const ORI = [opt('CN', '🇨🇳 Chine', '🇨🇳 China', '🇨🇳 Cina'), opt('IN', '🇮🇳 Inde', '🇮🇳 India', '🇮🇳 India'), opt('EU', '🇪🇺 Europe', '🇪🇺 Europe', '🇪🇺 Europa'), opt('OT', 'Autre', 'Other', 'Altro')];
+const CUR = ['USD', 'EUR', 'CNY', 'INR', 'XAF'].map(c => ({v: c, l: c === 'XAF' ? 'FCFA' : c}));
+const MODE = [opt('client', 'Pour un client (livraison à l\'acheteur)', 'For a customer (delivered to the buyer)', 'Per un cliente (consegna all\'acquirente)'), opt('shop', 'Pour le magasin (plusieurs pièces à revendre)', 'For the shop (several pieces to resell)', 'Per il negozio (più pezzi da rivendere)')];
+const AS = [opt('search', 'À chercher sur les sites', 'To search on sites', 'Da cercare sui siti'), opt('quoted', 'Prix calculé', 'Price calculated', 'Prezzo calcolato'), opt('agreed', 'Accepté : à commander', 'Accepted: to order', 'Accettato: da ordinare'), opt('ordered', 'Commandé sur le site', 'Ordered on the site', 'Ordinato sul sito'),
+  opt('hub', 'Chez le transitaire', 'At the forwarder', 'Dallo spedizioniere'), opt('ship', 'En voyage', 'In transit', 'In viaggio'), opt('customs', 'En douane', 'At customs', 'In dogana'), opt('arrived', 'Arrivé au Cameroun', 'Arrived in Cameroon', 'Arrivato in Camerun'), opt('done', 'Livré / en magasin', 'Delivered / in shop', 'Consegnato / in negozio'), opt('no', 'Abandonné', 'Dropped', 'Abbandonato')];
+const PER = [opt('kg', 'par kg', 'per kg', 'al kg'), opt('m3', 'par m³', 'per m³', 'al m³')];
+const DUTY = [opt('1', 'Incluse (selon le transitaire)', 'Included (says the forwarder)', 'Compresa (dice lo spedizioniere)'), opt('0', 'À payer en plus', 'To pay on top', 'Da pagare a parte')];
+const EST = /^DEM-EST-/i, CPE = /#CPE1\s+(?:(DEM-\S+)\s+)?([or])\s+(\d+(?:\.\d+)?|-)\s+([A-Z]{3}|-)\s+(https:\/\/\S+|-)/i;
+const readCpe = s => { const m = String(s || '').match(CPE); return m ? {code: m[1] || '', use: m[2].toLowerCase(), seen: m[3] === '-' ? '' : +m[3], cur: m[4] === '-' ? '' : m[4].toUpperCase(), url: m[5] === '-' ? '' : m[5]} : null; };
+const https = u => /^https:\/\//i.test(u || '') ? u : '';
+const hasN = v => v !== '' && v != null && !isNaN(v);
+/* 1 € = 655,957 FCFA (parité fixe) ; les autres taux sont saisis par la gérance */
+const rateOf = (cur, own) => cur === 'XAF' ? 1 : cur === 'EUR' ? 655.957 : hasN(own) && +own > 0 ? +own : hasN(App.S('rate' + cur)) && +App.S('rate' + cur) > 0 ? +App.S('rate' + cur) : null;
+const originOf = u => /indiamart|tradeindia|exportersindia|flipkart|amazon\.in/i.test(u || '') ? 'IN' : /temu|aliexpress|alibaba|made-in-china|1688|dhgate/i.test(u || '') ? 'CN' : '';
+/* coût rendu au Cameroun avec le transport f ; miss = ce qui manque pour que le total soit complet */
+function abrCost(a, f) {
+  const miss = [], qty = +a.qty || 0, r = rateOf(a.cur || 'USD', a.rate); let goods = 0, freight = 0, duty = 0, vat = 0;
+  if (!qty) miss.push('qty'); if (!(+a.seen > 0)) miss.push('mSeen'); if (r == null) miss.push('mRate'); goods = ((+a.seen || 0) * qty + (+a.shipIn || 0)) * (r || 0);
+  if (!f) miss.push('mFwd');
+  else if (!(+f.price > 0)) miss.push('mFwdP');
+  else { const fr = rateOf(f.cur || 'XAF', ''), m3 = (+a.m3U || 0) * qty, kg = (+a.kgU || 0) * qty; if (fr == null) miss.push('mFwdR');
+    if (f.per === 'm3') { if (!m3) miss.push('mM3'); freight = Math.max(m3, m3 ? +f.min || 0 : 0) * f.price * (fr || 0); }
+    else { if (!kg) miss.push('mKg'); freight = Math.max(kg, m3 * 1e6 / 6000, kg ? +f.min || 0 : 0) * f.price * (fr || 0); } }
+  const cif = goods + freight;
+  if (f && f.duty !== '1') { if (!hasN(a.dutyPct)) miss.push('mDuty'); duty = cif * (+a.dutyPct || 0) / 100; vat = hasN(a.dutyPct) ? (cif + duty) * (+App.S('vatPct') || 0) / 100 : 0; }
+  const fee = goods * (+a.feePct || 0) / 100, other = +a.other || 0, local = +a.local || 0, total = goods + freight + duty + vat + fee + other + local;
+  return {goods, freight, duty, vat, fee, other, local, total, unit: qty ? total / qty : 0, miss, ok: !miss.length};
+}
+const fwdOf = a => App.get('fwd', a.fwd);
+const abrDays = (a, f) => f && hasN(f.dMin) && hasN(f.dMax) ? [(+a.hMin || 0) + +f.dMin + (+a.lMin || 0), (+a.hMax || +a.hMin || 0) + +f.dMax + (+a.lMax || +a.lMin || 0)] : null;
+const abrEta = a => { const d = abrDays(a, fwdOf(a)), b = a.dOrd || App.today(); return d ? [App.addDays(b, d[0]), App.addDays(b, d[1])] : null; };
+const abrSale = a => { if (+a.sale > 0) return +a.sale; const c = abrCost(a, fwdOf(a)), m = hasN(a.markup) ? +a.markup : hasN(App.S('markup')) ? +App.S('markup') : null; return c.ok && m != null ? roundUp(c.unit * (1 + m / 100)) : 0; };
+const abrOf = o => App.data.abroad.filter(a => a.order === o.id && a.status !== 'no');
+/* délai à annoncer au client : le plus long des articles étrangers de la commande */
+const orderEta = o => { const e = abrOf(o).map(abrEta).filter(Boolean); return e.length ? [e.map(x => x[0]).sort().pop(), e.map(x => x[1]).sort().pop()] : null; };
+const abrNum = () => App.seq(App.data.abroad, 'num', `EST-${App.today().slice(0, 4)}-`);
+async function addAbroad(o, l, i) {
+  const x = l.abr || {};
+  return App.upsert('abroad', {...(o.srv ? {id: `srv${o.srv}-e${i}`, _c: Date.now()} : {}), num: abrNum(), date: o.date, what: l.name, en: l.name, qty: +l.qty || 1, unit: l.unit || '', mode: 'client', use: x.use || '', order: o.id, code: l.code, who: `${cliName(o)} · ${o.num}`,
+    url: x.url || '', origin: originOf(x.url) || 'CN', seen: x.seen || '', cur: x.cur || 'USD', status: 'search'});
+}
+/* transports relevés sur internet le 1er janvier 2027 : tarifs publiés, à confirmer avant usage */
+const FWD0 = [
+  {name: 'Rapid Cargo CM – avion, colis normal', origin: 'CN', per: 'kg', price: 9000, cur: 'XAF', dMin: 10, dMax: 15, phone: '+237698413353', url: 'https://rapidcargocm.com/faq', note: 'Dès 25 kg : 8 800 ou 8 400 FCFA/kg (la page dit les deux). Douane non précisée.'},
+  {name: 'Rapid Cargo CM – avion, batterie / liquide / cosmétique', origin: 'CN', per: 'kg', price: 10000, cur: 'XAF', dMin: 15, dMax: 20, phone: '+237698413353', url: 'https://rapidcargocm.com/faq', note: 'Douane non précisée.'},
+  {name: 'Rapid Cargo CM – bateau', origin: 'CN', per: 'm3', price: 330000, cur: 'XAF', dMin: 45, dMax: 60, phone: '+237698413353', url: 'https://rapidcargocm.com/faq', note: 'De 310 000 (léger) à 400 000 FCFA/m³ selon la marchandise. Douane non précisée.'},
+  {name: 'MTA Colis – avion, colis normal', origin: 'CN', per: 'kg', price: 9500, cur: 'XAF', dMin: 7, dMax: 14, duty: '1', url: 'https://mtacolis.cm/services/import-chine', note: 'Le site annonce la douane sans surcoût : le faire confirmer par écrit.'},
+  {name: 'MTA Colis – avion, batterie / électronique / liquide', origin: 'CN', per: 'kg', price: 12000, cur: 'XAF', dMin: 14, dMax: 21, duty: '1', url: 'https://mtacolis.cm/services/import-chine', note: 'Le site annonce la douane sans surcoût : le faire confirmer par écrit.'},
+  {name: 'MTA Colis – bateau', origin: 'CN', per: 'm3', price: 395000, cur: 'XAF', min: 0.01, dMin: 45, dMax: 60, duty: '1', url: 'https://mtacolis.cm/services/import-chine', note: '360 000 FCFA/m³ dès 0,3 m³. Douane annoncée sans surcoût : à confirmer par écrit.'},
+  {name: 'FedEx Inde → Cameroun (tarif 11–15 kg)', origin: 'IN', per: 'kg', price: 2669, cur: 'INR', min: 11, dMin: 7, dMax: 9, duty: '0', url: 'https://cargocharges.com/send-courier-from-chennai-to-cameroon-charges.html', note: '2 262 INR/kg + GST 18 %, au départ de Chennai ; 5–6 jours ouvrés.'},
+  {name: 'Shoppre – adresse en Inde, regroupe et réexpédie', origin: 'IN', per: 'kg', price: '', cur: 'INR', dMin: 8, dMax: 14, duty: '0', url: 'https://www.shoppre.com/shipping-from-india-to-Cameroon', note: 'Prix à demander au calculateur du site ; 6–10 jours ouvrés en économique.'},
+  {name: 'Bateau Inde → Douala (groupage)', origin: 'IN', per: 'm3', price: '', cur: 'XAF', dMin: 25, dMax: 40, duty: '0', url: 'https://theallianceshipping.com/cargo-from-india-to-cameroon/', note: 'Port à port, sans compter regroupement et douane. Aucun prix publié : demander un devis.'}];
+
+const abrSites = a => { const q = (a.en || a.what || '').trim(); return ['CN', 'IN'].map(o => `<p style="margin:8px 0 4px"><b>${App.esc(App.lbl(ORI, o))}</b></p><div class="row wrap">${SITES.filter(s => s[0] === o).map(s => `<a class="btn ghost" target="_blank" rel="noopener noreferrer" href="${App.esc(s[2](q))}">${App.esc(s[1])}</a>`).join('')}</div>`).join(''); };
+const ABF = {before: a => { if (!a.num) a.num = abrNum(); if (a.url && !https(a.url)) return App.t('badUrl'); if (a.fwd && a.status === 'search' && +a.seen > 0) a.status = 'quoted'; return ''; }};
+function abrView(id) {
+  const a = App.get('abroad', id); if (!a) return; const f = fwdOf(a), c = abrCost(a, f), d = abrDays(a, f), e = abrEta(a), s = abrSale(a), lp = +a.localP || 0, o = App.get('orders', a.order), row = (l, v) => v ? `<p class="lr"><span>${App.t(l)}</span><b>${App.money(v)}</b></p>` : '';
+  const alt = App.data.fwd.filter(x => x.active !== '0' && (!a.origin || x.origin === a.origin)).map(x => ({x, c: abrCost(a, x), d: abrDays(a, x)})).sort((p, q) => q.c.ok - p.c.ok || p.c.total - q.c.total);
+  App.modal(`<h2>🌍 ${App.esc(a.what)} × ${App.num(a.qty)}${a.unit ? ' ' + App.esc(a.unit) : ''}</h2><p class="muted">${App.esc(a.num || '')} · <span class="chip">${App.esc(App.lbl(AS, a.status))}</span> · ${App.esc(App.lbl(MODE, a.mode))}${a.who ? '<br>' + App.esc(a.who) : ''}${a.use === 'r' ? ' · ' + App.t('useR') : ''}</p>
+    ${https(a.url) ? `<p><a target="_blank" rel="noopener noreferrer" href="${App.esc(a.url)}">🔗 ${App.esc(new URL(a.url).host)}</a> · ${+a.seen > 0 ? App.esc(a.seen + ' ' + (a.cur === 'XAF' ? 'FCFA' : a.cur)) : ''}</p>` : ''}
+    <h3>1 · ${App.t('aSites')}</h3><p class="muted">${App.t('aSitesH')}</p>${abrSites(a)}
+    <h3 style="margin-top:14px">2 · ${App.t('aCost')}</h3>${row('aGoods', c.goods)}${row('aFreight', c.freight)}${row('aDutyA', c.duty)}${row('aVat', c.vat)}${row('aFee', c.fee)}${row('aOther', c.other)}${row('aLocal', c.local)}
+    ${c.ok ? `<p class="totbig">${App.money(c.total)}</p><p class="lr"><span>${App.t('aUnit')}</span><b>${App.money(c.unit)}</b></p>` : `<p class="warn">${App.t('aMiss')} ${c.miss.map(k => App.t(k)).join(' · ')}</p>`}
+    ${s ? `<p class="lr"><span>${App.t('salePrice')}</span><b>${App.money(s)}</b></p>` : c.ok ? `<p class="lr"><span>${App.t('salePrice')}</span><b class="neg">${App.t('noMarkup')}</b></p>` : ''}
+    ${lp && c.ok ? `<p class="lr"><span>${App.t('aSave')} (${App.money(lp)})</span><b class="${lp > (s || c.unit) ? '' : 'neg'}">${lp > (s || c.unit) ? '−' : '+'}${App.money(Math.abs(lp - (s || c.unit)))} · ${App.num(Math.round(Math.abs(lp - (s || c.unit)) / lp * 100))} %</b></p>` : ''}
+    ${f ? `<p class="muted">${App.esc(f.name)}${f.duty === '1' ? ' · ' + App.t('aDdp') : ''}${f.checked ? ' · ' + App.t('verifiedS') + ' ' + App.fdate(f.checked) : ''}</p>` : ''}
+    <h3 style="margin-top:14px">3 · ${App.t('aTime')}</h3>${d ? `<p class="lr"><span>${d[0]}–${d[1]} ${App.t('daysS')}</span><b>${App.fdate(e[0])} – ${App.fdate(e[1])}</b></p>${!hasN(a.hMax) && !hasN(a.hMin) ? `<p class="muted">${App.t('aNoHub')}</p>` : ''}` : `<p class="muted">${App.t('aNoDays')}</p>`}
+    ${alt.length ? `<h3 style="margin-top:14px">${App.t('aCmp')}</h3>${alt.map(z => `<p class="lr" data-f="${App.esc(z.x.id)}" role="button" tabindex="0" style="cursor:pointer"><span>${z.x.id === a.fwd ? '✓ ' : ''}${App.esc(z.x.name)}${z.d ? `<br><small class="muted">${z.d[0]}–${z.d[1]} ${App.t('daysS')}</small>` : ''}</span><b>${z.c.ok ? App.money(z.c.unit) + (a.unit ? ' / ' + App.esc(a.unit) : '') : `<small class="neg">${z.c.miss.map(k => App.t(k)).join(', ')}</small>`}</b></p>`).join('')}` : `<p class="warn">${App.t('aNoFwd')} <a href="#centrale/fwd" data-x>${App.t('tFwd')}</a></p>`}
+    <h3 style="margin-top:14px">4 · ${App.t('aNext')}</h3>${a.mode === 'client' && !(+a.paid > 0) && ['quoted', 'agreed'].includes(a.status) ? `<p class="muted">${App.t('aDep')}</p>` : ''}
+    <div class="row wrap">${AS.slice(2, 9).map(x => `<button class="${x.v === a.status ? 'pri' : 'ghost'}" data-st="${x.v}">${App.esc(App.lbl(AS, x.v))}</button>`).join('')}</div>
+    <div class="row wrap"><button class="pri" data-a="edit">✎ ${App.t('aEdit')}</button>${o ? `<button class="ghost" data-a="ord">🧺 ${App.t('aToOrd')} ${App.esc(o.num)}</button>` : ''}<button class="ghost" data-a="cat">▦ ${App.t(a.pid ? 'aCatUp' : 'aCat')}</button><button class="ghost" data-a="x">${App.t('close')}</button></div>`, m => {
+    m.querySelectorAll('[data-x]').forEach(x => x.onclick = () => App.closeModal());
+    m.querySelectorAll('[data-f]').forEach(x => { const go = async () => { a.fwd = x.dataset.f; if (a.status === 'search' && +a.seen > 0) a.status = 'quoted'; await App.upsert('abroad', a); App.render(); abrView(a.id); }; x.onclick = go; x.onkeydown = k => { if (k.key === 'Enter') go(); }; });
+    m.querySelectorAll('[data-st]').forEach(b => b.onclick = async () => { a.status = b.dataset.st; if (a.status === 'ordered' && !a.dOrd) a.dOrd = App.today(); await App.upsert('abroad', a);
+      if (o && a.status === 'ordered' && ['new', 'conf'].includes(o.status)) { o.status = 'buy'; await App.upsert('orders', o); } if (o && a.status === 'arrived' && OPEN.includes(o.status) && o.status !== 'deliv' && abrOf(o).every(z => ['arrived', 'done'].includes(z.status)) && o.lines.every(l => EST.test(l.code || ''))) { o.status = 'ready'; await App.upsert('orders', o); }
+      App.toast(App.t('saved')); App.render(); abrView(a.id); });
+    m.querySelectorAll('[data-a]').forEach(b => b.onclick = async () => { const k = b.dataset.a;
+      if (k === 'x') App.closeModal(); else if (k === 'edit') App.form('abroad', a, ABF);
+      else if (!c.ok || !s) App.toast(c.ok ? App.t('noMarkup') : `${App.t('aMiss')} ${c.miss.map(z => App.t(z)).join(', ')}`);
+      else if (k === 'ord') { const l = o.lines.find(z => z.code === a.code); if (!l) return App.toast(App.t('noLines')); l.price = s; l.cost = Math.round(c.unit); await App.upsert('orders', o); App.toast(App.t('saved')); App.render(); orderView(o.id); }
+      else if (k === 'cat') { let p = a.pid && App.get('products', a.pid); if (!p) p = await App.upsert('products', {code: App.seq(App.data.products, 'code', 'CP-'), name: a.what, unit: a.unit || '', active: '1'});
+        const old = App.data.sources.find(z => z.product === p.id && z.abr), buy = Math.round(c.goods / a.qty); await App.upsert('sources', {...(old || {}), product: p.id, supName: https(a.url) ? new URL(a.url).host.replace(/^www\./, '') : App.lbl(ORI, a.origin), kind: 'import', country: a.origin, url: a.url || '', price: buy, transport: Math.round(c.unit) - buy, lead: d ? d[1] : '', verified: App.today(), proof: 'web', active: '1', abr: a.id});
+        a.pid = p.id; await App.upsert('abroad', a); if (o) { const l = o.lines.find(z => z.code === a.code); if (l && !l.pid) { l.pid = p.id; await App.upsert('orders', o); } } App.toast(App.t('aCatOk') + ' ' + p.code); App.render(); abrView(a.id); } });
+  });
+}
+function vAbroad() {
+  const L = App.data.abroad, on = L.filter(a => !['done', 'no'].includes(a.status)), way = on.filter(a => ['ordered', 'hub', 'ship', 'customs'].includes(a.status)), late = way.filter(a => { const e = abrEta(a); return e && e[1] < App.today(); });
+  const lv = App.listView('abroad', {sort: 'num', dir: -1, filterBy: 'status', noAdd: true, rowClass: a => late.includes(a) ? 'late' : a.status === 'no' ? 'ex' : ''});
+  return {html: App.kpis([{v: on.length, l: 'kAbr', c: on.length ? 'a' : ''}, {v: way.length, l: 'kWay'}, {v: late.length, l: 'kLate', c: late.length ? 'bad' : ''}]) + `<p class="muted">${App.t('aHelp')}</p><div class="row wrap" style="margin:0 0 10px"><button class="pri" data-n>+ ${App.t('aNew')}</button><a class="btn ghost" href="#centrale/fwd">🚢 ${App.t('tFwd')}</a></div>` + lv.html, bind(root) {
+    lv.bind(root); root.querySelector('[data-n]').onclick = () => App.form('abroad', {date: App.today(), qty: 1, mode: 'client', origin: 'CN', cur: 'USD', status: 'search'}, ABF);
+    root.querySelectorAll('tr[data-id]').forEach(tr => { tr.onclick = () => abrView(tr.dataset.id); tr.onkeydown = e => { if (e.key === 'Enter') abrView(tr.dataset.id); }; }); }};
+}
+function vFwd() {
+  const lv = App.listView('fwd', {sort: 'origin', filterBy: 'origin', newRec: () => ({active: '1', origin: 'CN', per: 'kg', cur: 'XAF', checked: App.today()})}), miss = FWD0.filter(f => !App.data.fwd.some(x => x.name === f.name));
+  return {html: `<p class="muted">${App.t('fwdHelp')}</p>${miss.length ? `<div class="row wrap"><button class="ghost" data-p>⬇ ${App.t('fwdAdd')} (${miss.length})</button></div>` : ''}` + lv.html, bind(root) { lv.bind(root); const b = root.querySelector('[data-p]'); if (b) b.onclick = async () => { b.disabled = true; for (const f of miss) await App.upsert('fwd', {...f, checked: '2027-01-01', active: '1'}); App.render(); }; }};
+}
+
 /* ---------- fiche commande ---------- */
 function confirmMsg(o) {
   return `${App.S('company')} – ${App.t('order')} ${o.num}${o.ref ? ' (' + o.ref + ')' : ''}\n` + (o.lines || []).map(l => `• ${l.name}${l.unit ? ' (' + l.unit + ')' : ''} × ${App.num(l.qty)} = ${App.money(l.qty * l.price)}`).join('\n') +
-    (+o.fee ? `\n• ${App.t('feeL')} = ${App.money(o.fee)}` : '') + `\n${App.t('total')} : ${App.money(oTot(o))}` + (o.wanted ? `\n${App.t('wanted')} : ${App.fdate(o.wanted)}` : '') + `\n${App.t('confirmQ')}`;
+    (+o.fee ? `\n• ${App.t('feeL')} = ${App.money(o.fee)}` : '') + `\n${App.t('total')} : ${App.money(oTot(o))}` + (o.wanted ? `\n${App.t('wanted')} : ${App.fdate(o.wanted)}` : '') + `\n${(e => e ? `${App.t('etaMsg')} : ${App.fdate(e[0])} – ${App.fdate(e[1])}\n` : '')(orderEta(o))}${App.t('confirmQ')}`;
 }
 function orderForm(o) {
   o = o ? JSON.parse(JSON.stringify(o)) : {date: App.today(), status: 'new', src: 'man', fee: App.S('delFee') === '' ? '' : +App.S('delFee'), lines: []};
@@ -167,16 +274,20 @@ function orderView(id) {
     <p class="totbig">${App.money(oTot(o))}</p><p class="lr"><span>${App.t('costTot')}</span><b>${App.money(oCost(o))}</b></p><p class="lr"><span>${App.t('marginL')}</span><b>${App.money(oMargin(o))}</b></p>
     ${o.wanted ? `<p class="lr"><span>${App.t('wanted')}</span><b>${App.fdate(o.wanted)}</b></p>` : ''}${o.addr ? `<p class="lr"><span>${App.t('addr')}</span><b>${App.esc(o.addr)}</b></p>` : ''}
     <p class="lr"><span>${App.t('links')}</span><b>${[...(o.pos || []), o.del ? '🚚 ' + App.t('tDelS') : '', o.inv || ''].filter(Boolean).map(App.esc).join(' · ') || '—'}</b></p>
+    ${abrOf(o).map(a => `<p class="lr" data-abr="${App.esc(a.id)}" role="button" tabindex="0" style="cursor:pointer"><span>🌍 ${App.esc(a.what)} <span class="chip">${App.esc(App.lbl(AS, a.status))}</span></span><b>${abrEta(a) ? App.fdate(abrEta(a)[1]) : App.t('open')}</b></p>`).join('')}
     <h3 style="margin-top:14px">${App.t('steps')}</h3>
     <div class="row wrap">${phone ? `<a class="btn ghost" target="_blank" rel="noopener" data-a="wa" href="${App.esc(App.wa(confirmMsg(o), phone))}">1 · WhatsApp ${App.t('toClient')}</a>` : ''}
+    ${o.srv && Srv.on() ? `<button class="pri" data-a="srv">1 · ⇅ ${App.t('toClient')}</button>` : ''}${o.cliAct ? `<span class="chip ${o.cliAct === 'ok' ? 'ok' : 'bad'}">${App.t(o.cliAct === 'ok' ? 'cliOk' : 'cliCancel')}</span>` : ''}
     <button class="ghost" data-a="ach">2 · 📦 ${App.t('mkPo')}</button><button class="ghost" data-a="ready">3 · ${App.t('atDepot')}</button>
     <button class="ghost" data-a="liv">4 · 🚚 ${App.t('mkDel')}</button><button class="ghost" data-a="ven">5 · 🧾 ${App.t('mkInv')}</button></div>
     <div class="row wrap"><button class="ghost" data-a="print">🖨 ${App.t('printPdf')}</button><button class="ghost" data-a="edit">${App.t('edit')}</button><button class="ghost" data-a="x">${App.t('close')}</button></div>
     <p class="muted" style="margin-top:10px">${App.t('flowHelp')}</p>`, s => {
+    s.querySelectorAll('[data-abr]').forEach(x => { const go = () => abrView(x.dataset.abr); x.onclick = go; x.onkeydown = e => { if (e.key === 'Enter') go(); }; });
     s.querySelectorAll('[data-a]').forEach(b => b.onclick = async () => {
       const a = b.dataset.a;
       if (a === 'x') App.closeModal(); else if (a === 'edit') orderForm(o);
       else if (a === 'wa') { if (o.status === 'new') { o.status = 'conf'; await App.upsert('orders', o); App.render(); } }
+      else if (a === 'srv') { if (await Srv.answer(o)) { orderView(o.id); App.render(); } }
       else if (a === 'ach') await toAchats(o); else if (a === 'liv') await toLivraisons(o); else if (a === 'ven') await toVentes(o);
       else if (a === 'ready') { o.status = 'ready'; await App.upsert('orders', o); App.toast(App.t('saved')); orderView(o.id); App.render(); }
       else if (a === 'print') App.print(`<div class="pdoc"><div class="hd"><div>${App.coHtml()}</div><div><h2>${App.t('order')}</h2>N° ${App.esc(o.num)}<br>${App.fdate(o.date)}</div></div>
@@ -228,7 +339,7 @@ function vDash() {
 function vOrders() {
   const lv = App.listView('orders', {sort: 'num', dir: -1, filterBy: 'status', noAdd: true, rowClass: r => r.status === 'cancel' ? 'ex' : r.wanted && OPEN.includes(r.status) && App.daysLeft(r.wanted) < 0 ? 'late' : ''});
   return {html: `<div class="row wrap" style="margin:0 0 10px"><button class="pri" data-n>+ ${App.t('newOrder')}</button><a class="btn ghost" href="#centrale/import">📥 ${App.t('tImport')}</a><button class="ghost" data-sv>⇅ ${App.t('srvPull')}</button></div>` + lv.html, bind(root) {
-    lv.bind(root); root.querySelector('[data-n]').onclick = () => orderForm(); root.querySelector('[data-sv]').onclick = () => Srv.pullOrders();
+    lv.bind(root); root.querySelector('[data-n]').onclick = () => orderForm(); root.querySelector('[data-sv]').onclick = () => Srv.pullOrders(); setTimeout(Srv.auto);
     root.querySelectorAll('tr[data-id]').forEach(tr => { tr.onclick = () => orderView(tr.dataset.id); tr.onkeydown = e => { if (e.key === 'Enter') orderView(tr.dataset.id); }; }); }};
 }
 function vImport() {
@@ -241,7 +352,7 @@ function vImport() {
       root.querySelector('[data-r]').onclick = () => { st.text = ta.value; st.read = true; App.render(); };
       root.querySelector('[data-c]').onclick = () => { st.text = ''; st.read = false; App.render(); };
       const sv = root.querySelector('[data-s]'); if (sv) sv.onclick = async () => { let n = 0, last = null;
-        for (const p of found) { if (App.data.orders.some(o => o.ref === p.ref)) continue; const o = toOrder(p, 'wa'); o.num = App.seq(App.data.orders, 'num', `CEN-${o.date.slice(0, 4)}-`); last = await App.upsert('orders', o); n++; }
+        for (const p of found) { if (App.data.orders.some(o => o.ref === p.ref)) continue; const o = toOrder(p, 'wa'); o.num = App.seq(App.data.orders, 'num', `CEN-${o.date.slice(0, 4)}-`); last = await App.upsert('orders', o); await addNeeds(o); n++; }
         st.text = ''; st.read = false; App.toast(`+${n} ${App.t('imported')}`); App.go('orders'); if (n === 1 && last) setTimeout(() => orderView(last.id), 50); }; }};
 }
 let FINDQ = '';
@@ -250,20 +361,19 @@ function vFind() {
   const q = FINDQ.trim(), ql = norm(q), area = App.S('area') || 'Bafoussam';
   const known = ql ? App.data.sources.filter(s => { const p = App.get('products', s.product) || {}; return [p.name, p.code, p.spec, s.supName, s.city, s.note].some(x => norm(x).includes(ql)); }) : [];
   const prods = ql ? App.data.products.filter(p => [p.name, p.code, p.spec].some(x => norm(x).includes(ql))) : [];
-  const E = encodeURIComponent;
   const links = q ? [
     ['🗺', App.t('lMaps').replace('{a}', area), `https://www.google.com/maps/search/${E(q + ' ' + area + ' Cameroun')}`],
     ['🔎', App.t('lWebCm'), `https://www.google.com/search?q=${E(q + ' prix Cameroun')}`],
     ['📒', App.t('lGoAfrica'), `https://www.google.com/search?q=${E(q + ' site:goafricaonline.com/cm')}`],
     ['💬', App.t('lFb'), `https://www.facebook.com/marketplace/search/?query=${E(q)}`],
-    ['🌍', App.t('lAlibaba'), `https://www.alibaba.com/trade/search?SearchText=${E(q)}`],
     ['🇮🇹', App.t('lEu'), `https://www.google.com/search?q=${E(q + ' fornitore ingrosso')}`]] : [];
   return {html: `<div class="box"><p>${App.t('findHelp')}</p><div class="bar"><input type="search" class="q" id="fq" placeholder="${App.t('findPh')}" value="${App.esc(q)}" aria-label="${App.t('tFind')}"><button class="pri" data-go>${App.t('search')}</button></div></div>
     ${q ? `<div class="box"><h3>${App.t('knownSrc')} (${known.length})</h3>${known.map(s => { const p = App.get('products', s.product) || {}; return `<p class="lr" data-p="${App.esc(p.id || '')}" style="cursor:pointer"><span>${App.esc(p.name || '')} · ${App.esc(s.supName || '')}${s.city ? ' · ' + App.esc(s.city) : ''}</span><b>${okSrc(s) ? App.money(landed(s)) : '—'}</b></p>`; }).join('') || `<p class="muted">${App.t('noKnown')}</p>`}
       ${prods.filter(p => !known.some(s => s.product === p.id)).map(p => `<p class="lr" data-p="${App.esc(p.id)}" style="cursor:pointer"><span>${App.esc(pName(p))}</span><b class="neg">${App.t('noSource')}</b></p>`).join('')}</div>
     <div class="box"><h3>${App.t('webSearch')}</h3><p class="muted">${App.t('webHelp')}</p><div class="cards">${links.map(([i, l, u]) => `<a class="card" style="text-decoration:none;color:inherit" target="_blank" rel="noopener" href="${App.esc(u)}"><span aria-hidden="true">${i}</span><span class="ct"><b>${App.esc(l)}</b><small>${App.esc(new URL(u).host)}</small></span></a>`).join('')}</div>
-      <div class="row wrap"><button class="pri" data-src>+ ${App.t('addSrcFound')}</button><button class="ghost" data-need>+ ${App.t('addNeed')}</button></div></div>` : ''}`,
-    bind(root) { const i = root.querySelector('#fq'); const go = () => { FINDQ = i.value; App.render(); };
+      <div class="row wrap"><button class="pri" data-abr>🌍 ${App.t('aFind')}</button><button class="ghost" data-src>+ ${App.t('addSrcFound')}</button><button class="ghost" data-need>+ ${App.t('addNeed')}</button></div></div>` : ''}`,
+    bind(root) { const i = root.querySelector('#fq'); const go = async () => { FINDQ = i.value; const w = FINDQ.trim(); if (norm(w).length >= 3 && !App.data.needs.some(n => norm(n.what) === norm(w))) await App.upsert('needs', {date: App.today(), what: w, status: 'arch'}); App.render(); };
+      const ab = root.querySelector('[data-abr]'); if (ab) ab.onclick = async () => { const a = App.data.abroad.find(x => norm(x.what) === norm(q) && x.status === 'search' && !x.order) || await App.upsert('abroad', {num: abrNum(), date: App.today(), what: q, qty: 1, mode: 'shop', origin: 'CN', cur: 'USD', status: 'search'}); abrView(a.id); };
       root.querySelector('[data-go]').onclick = go; i.onkeydown = e => { if (e.key === 'Enter') go(); };
       root.querySelectorAll('[data-p]').forEach(x => x.onclick = () => x.dataset.p && prodView(x.dataset.p));
       const s = root.querySelector('[data-src]'); if (s) s.onclick = () => { const p = prods[0]; App.form('sources', {product: p ? p.id : '', active: '1', verified: App.today(), note: q}); };
@@ -345,6 +455,30 @@ async function loadCatalog(o) {
    Contrat prévu (voir 22-GES-04) : GET {url}/catalog → catalogue ; PUT {url}/catalog ; POST {url}/orders → commande ; GET {url}/orders?since=ISO → commandes reçues.
    En-tête Authorization: Bearer <clé>. Tant que l'adresse est vide, rien n'est envoyé. */
 const Srv = {
+  on() { return typeof ON !== 'undefined' && ON.linked(); }, last: 0, busy: false,
+  async on_api(name, body) { try { return await ON.api(name, body); } catch (e) { App.toast(['SPENTO', 'NON_TROVATO'].includes(e.code) ? App.t('dirOff') : App.t('srvErr') + ' ' + (e.code || e.message)); return null; } },
+  auto() { if (!Srv.on() || Srv.busy || Date.now() - Srv.last < 30000) return; Srv.last = Date.now(); Srv.pullDirect(true).catch(() => {}); },
+  ici() { if (!App.mod || App.mod.id !== 'centrale') throw new Error('section'); },   /* si l'on change de section pendant l'attente, on arrête : tout sera relu la fois suivante */
+  /* commandes arrivées directement des gestionnaires : même fiche, mêmes étapes ; le numéro fixe « srv<n> » évite les doublons entre collaborateurs */
+  async pullDirect(quiet) {
+    for (let i = 0; Srv.busy && i < 100; i++) await new Promise(r => setTimeout(r, 100)); if (Srv.busy) return; Srv.busy = true;
+    try {
+      let r; if (quiet) { try { r = await ON.api('ordini-arrivati'); } catch (e) { return; } } else r = await Srv.on_api('ordini-arrivati'); if (!r) return; Srv.ici(); let n = 0, m = 0;
+      for (const p of r.nuovi) { const id = 'srv' + p.id, dup = App.data.orders.find(o => o.id === id || (o.ref === p.ref && o.phone === p.tel)); if (dup) { if (!dup.srv) { dup.srv = p.id; await App.upsert('orders', dup); Srv.ici(); } continue; }
+        const det = p.lines.filter(l => l.det).map(l => l.name + ', ' + l.det).join(' / '), o = toOrder({...p, note: [p.note, det].filter(Boolean).join(' · '), items: p.lines}, 'srv');
+        o.lines.forEach((l, i) => { if (!l.pid) { l.name = p.lines[i].name || l.name; l.unit = p.lines[i].unit; } }); o.id = id; o.srv = p.id; o._c = Date.now(); o.num = App.seq(App.data.orders, 'num', `CEN-${o.date.slice(0, 4)}-`); if (p.azione === 'annulla') { o.status = 'cancel'; o.cliAct = 'annulla'; }
+        await App.upsert('orders', o); Srv.ici(); await addNeeds(o); Srv.ici(); n++; }
+      for (const a of r.azioni) { const o = App.data.orders.find(x => x.srv === a.id); if (!o || o.cliAct === a.azione) continue; o.cliAct = a.azione; if (a.azione === 'ok') { if (o.status === 'new') o.status = 'conf'; } else if (['new', 'conf'].includes(o.status)) o.status = 'cancel'; else o.note = [o.note, App.t('cliCancel')].filter(Boolean).join(' · '); await App.upsert('orders', o); Srv.ici(); m++; }
+      for (const {id, srv, status} of App.data.orders.filter(o => o.srv && o.status !== (o.srvSt || 'new')).map(o => ({...o}))) { try { await ON.api('ordini-rispondi', {id: srv, stato: status}); } catch (e) { if (e.code === 'ORDINE') continue; break; } Srv.ici(); const o = App.get('orders', id); if (o) { o.srvSt = status; await App.upsert('orders', o); Srv.ici(); } }
+      if (!quiet) App.toast(n ? `+${n} ${App.t('imported')}` : App.t('nothingNew')); else if (n || m) App.toast(`⇅ ${n + m}`); if ((n || m || !quiet) && App.mod && App.mod.id === 'centrale' && App.$('#modal').hidden) App.render();
+    } catch (e) { if (e.message !== 'section') throw e; } finally { Srv.busy = false; }
+  },
+  /* prix confirmés au client : ce qu'il lirait dans le message WhatsApp, jamais les coûts */
+  async answer(o) {
+    const z = (o.lines || []).filter(l => !(+l.price > 0)); if (z.length && !await App.ask(App.t('noPriceQ') + ' ' + z.map(l => l.name).join(', '))) return false; const st = o.status === 'new' ? 'conf' : o.status;
+    if (!await Srv.on_api('ordini-rispondi', {id: o.srv, stato: st, cen: o.num, fee: +o.fee || 0, total: oTot(o), righe: o.lines.map(l => ({code: l.code || '', name: l.name, unit: l.unit || '', qty: +l.qty || 0, price: +l.price || 0}))})) return false;
+    Srv.ici(); o = App.get('orders', o.id) || o; o.status = o.srvSt = st; o.cliAct = ''; await App.upsert('orders', o); App.toast(App.t('srvSent')); return true;
+  },
   url() { return String(App.S('serverUrl') || '').replace(/\/+$/, ''); },
   async call(path, opts = {}) {
     const u = Srv.url(); if (!u) { App.toast(App.t('srvNone')); return null; }
@@ -354,14 +488,15 @@ const Srv = {
     catch (e) { App.toast(App.t('srvErr') + ' ' + e.message); return null; }
   },
   async test() { const r = await Srv.call('/health'); if (r) App.toast(App.t('srvOk')); },
-  async pushCatalog(c) { if (await Srv.call('/catalog', {method: 'PUT', body: JSON.stringify(c)})) App.toast(App.t('srvSent')); },
+  async pushCatalog(c) { if (Srv.on()) { const r = await Srv.on_api('ordini-pubblica', {items: c.items, company: c.from.company, phone: c.from.phone}); if (r) App.toast(App.t('srvSent')); return; } if (await Srv.call('/catalog', {method: 'PUT', body: JSON.stringify(c)})) App.toast(App.t('srvSent')); },
   async pullCatalog() { const r = await Srv.call('/catalog'); if (r) await loadCatalog(r); },
   async pushOrder(o) { const r = await Srv.call('/orders', {method: 'POST', body: JSON.stringify({...o, text: orderMsg(o)})}); if (r) App.toast(App.t('srvSent')); return !!r; },
   async pullOrders() {
+    if (Srv.on()) return Srv.pullDirect();
     const r = await Srv.call('/orders?since=' + encodeURIComponent(App.S('_srvSince') || '')); if (!r) return;
     let n = 0; for (const p of (Array.isArray(r) ? r : r.items || [])) { if (!p || !p.ref || App.data.orders.some(o => o.ref === p.ref)) continue;
       const o = toOrder({ref: p.ref, code: p.code || '', wanted: p.wanted || '', name: p.name, tel: p.tel, addr: p.addr, note: p.note, items: (p.lines || []).map(l => ({code: l.code, qty: +l.qty || 0}))}, 'srv');
-      o.num = App.seq(App.data.orders, 'num', `CEN-${o.date.slice(0, 4)}-`); await App.upsert('orders', o); n++; }
+      o.num = App.seq(App.data.orders, 'num', `CEN-${o.date.slice(0, 4)}-`); await App.upsert('orders', o); await addNeeds(o); n++; }
     await App.setSetting('_srvSince', new Date().toISOString()); App.toast(n ? `+${n} ${App.t('imported')}` : App.t('nothingNew')); App.render();
   }
 };
@@ -380,12 +515,13 @@ Authorization: Bearer &lt;${App.t('srvKeyL')}&gt;</pre></div>`,
 App.register({
   icon: '🛍', color: '#0f6e6e', title: {fr: 'Centrale d\'achats', en: 'Purchasing centre', it: 'Centrale acquisti'},
   desc: {fr: 'Sources d\'approvisionnement, marge, commandes des gestionnaires reliés', en: 'Supply sources, mark-up, orders from linked apps', it: 'Fonti di approvvigionamento, ricarico, ordini dai gestionali collegati'},
-  id: 'centrale', code: 'CEN', version: '1.0 – 2026-12-20',
+  id: 'centrale', code: 'CEN', version: '1.1 – 2027-01-02',
   /* code gérant actif et non saisi : « Commander » en premier, plus « Synthèse » pour saisir le code (installations des clients reliés) */
   tabFilter: all => App.g.mgrPin && !App.unlocked ? ['shop', 'dash'].map(id => all.find(t => t.id === id)) : all,
-  settingsDefaults: {markup: '', round: 25, delFee: '', staleDays: 90, area: 'Bafoussam', cenPhone: '', myCode: '', serverUrl: '', serverKey: ''},
+  settingsDefaults: {markup: '', round: 25, delFee: '', staleDays: 90, area: 'Bafoussam', cenPhone: '', myCode: '', serverUrl: '', serverKey: '', rateUSD: '', rateCNY: '', rateINR: '', vatPct: 19.25},
   settingsFields: [{k: 'markup', l: 'mkDef', t: 'num', help: 'mkDefH'}, {k: 'round', l: 'roundL', t: 'num', help: 'roundH'}, {k: 'delFee', l: 'delFeeL', t: 'money', help: 'delFeeH'},
     {k: 'staleDays', l: 'staleDaysL', t: 'num'}, {k: 'area', l: 'areaL', help: 'areaH'}, {k: 'cenPhone', l: 'cenPhoneL', t: 'tel', help: 'cenPhoneH'}, {k: 'myCode', l: 'myCodeL', help: 'myCodeH'},
+    {k: 'rateUSD', l: 'rUSD', t: 'num', help: 'rH'}, {k: 'rateCNY', l: 'rCNY', t: 'num'}, {k: 'rateINR', l: 'rINR', t: 'num'}, {k: 'vatPct', l: 'vatL', t: 'num', help: 'vatH'},
     {k: 'serverUrl', l: 'srvAddr', help: 'srvAddrH', wide: true}, {k: 'serverKey', l: 'srvKeyL', t: 'pin', help: 'srvKeyH'}],
   collections: [
     {name: 'orders', label: 'order', fields: [{k: 'num', l: 'num', list: true}, {k: 'date', l: 'date', t: 'date', list: true}, {k: 'cliN', l: 'client', list: true, calc: cliName}, {k: 'ref', l: 'cliRef'},
@@ -402,6 +538,15 @@ App.register({
       {k: 'proof', l: 'proofL', t: 'select', opts: PROOF}, {k: 'active', l: 'activeL', t: 'bool'}, {k: 'note', l: 'note', t: 'textarea', wide: true}]},
     {name: 'needs', label: 'need', fields: [{k: 'date', l: 'date', t: 'date', req: true, list: true}, {k: 'what', l: 'what', req: true, list: true}, {k: 'qty', l: 'qty', list: true}, {k: 'who', l: 'who', list: true},
       {k: 'status', l: 'status', t: 'select', opts: NS, list: true}, {k: 'result', l: 'result', t: 'textarea', wide: true}]},
+    {name: 'abroad', label: 'abrL', fields: [{k: 'num', l: 'num', list: true}, {k: 'date', l: 'date', t: 'date'}, {k: 'what', l: 'what', req: true, list: true}, {k: 'en', l: 'aEn', help: 'aEnH'}, {k: 'qty', l: 'qty', t: 'num', req: true, list: true}, {k: 'unit', l: 'unit'},
+      {k: 'mode', l: 'aMode', t: 'select', opts: MODE, req: true}, {k: 'who', l: 'who', list: true}, {k: 'origin', l: 'aOri', t: 'select', opts: ORI, req: true, list: true}, {k: 'url', l: 'url', wide: true},
+      {k: 'seen', l: 'aSeen', t: 'num', help: 'aSeenH'}, {k: 'cur', l: 'aCur', t: 'select', opts: CUR, req: true}, {k: 'rate', l: 'aRate', t: 'num', help: 'aRateH'}, {k: 'shipIn', l: 'aShipIn', t: 'num', help: 'aShipInH'},
+      {k: 'kgU', l: 'aKg', t: 'num', help: 'aKgH'}, {k: 'm3U', l: 'aM3', t: 'num', help: 'aM3H'}, {k: 'fwd', l: 'aFwd', t: 'select', opts: () => App.data.fwd.filter(f => f.active !== '0').map(f => ({v: f.id, l: f.name}))}, {k: 'dutyPct', l: 'aDuty', t: 'num', help: 'aDutyH'},
+      {k: 'feePct', l: 'aFeeP', t: 'num', help: 'aFeePH'}, {k: 'other', l: 'aOther', t: 'money'}, {k: 'local', l: 'aLocal', t: 'money'}, {k: 'localP', l: 'aLocP', t: 'money', help: 'aLocPH'}, {k: 'markup', l: 'markupL', t: 'num', help: 'mkCatH'}, {k: 'sale', l: 'aSaleF', t: 'money', help: 'aSaleH'},
+      {k: 'hMin', l: 'aHmin', t: 'num'}, {k: 'hMax', l: 'aHmax', t: 'num'}, {k: 'lMin', l: 'aLmin', t: 'num'}, {k: 'lMax', l: 'aLmax', t: 'num'}, {k: 'dOrd', l: 'aOrd', t: 'date'}, {k: 'track', l: 'aTrack'}, {k: 'paid', l: 'aPaid', t: 'money'},
+      {k: 'un', l: 'aUnit', t: 'money', list: true, calc: a => { const c = abrCost(a, fwdOf(a)); return c.ok ? Math.round(c.unit) : ''; }}, {k: 'eta', l: 'aEta', t: 'date', list: true, calc: a => (abrEta(a) || ['', ''])[1]}, {k: 'status', l: 'status', t: 'select', opts: AS, req: true, list: true}, {k: 'note', l: 'note', t: 'textarea', wide: true}]},
+    {name: 'fwd', label: 'fwdL', fields: [{k: 'name', l: 'name', req: true, list: true}, {k: 'origin', l: 'aOri', t: 'select', opts: ORI, req: true, list: true}, {k: 'price', l: 'price', t: 'num', list: true}, {k: 'cur', l: 'aCur', t: 'select', opts: CUR, req: true, list: true}, {k: 'per', l: 'fPer', t: 'select', opts: PER, req: true, list: true},
+      {k: 'min', l: 'fMin', t: 'num', help: 'fMinH'}, {k: 'dMin', l: 'fDmin', t: 'num', list: true}, {k: 'dMax', l: 'fDmax', t: 'num', list: true}, {k: 'duty', l: 'fDuty', t: 'select', opts: DUTY}, {k: 'phone', l: 'phone', t: 'tel'}, {k: 'url', l: 'url', wide: true}, {k: 'checked', l: 'verifiedL', t: 'date', list: true}, {k: 'active', l: 'activeL', t: 'bool'}, {k: 'note', l: 'note', t: 'textarea', wide: true}]},
     {name: 'clients', label: 'client', fields: [{k: 'code', l: 'code', list: true, help: 'cliCodeH'}, {k: 'name', l: 'name', req: true, list: true}, {k: 'kind', l: 'kind', t: 'select', opts: CK, list: true},
       {k: 'person', l: 'person'}, {k: 'phone', l: 'phone', t: 'tel', list: true}, {k: 'city', l: 'city', list: true}, {k: 'addr', l: 'addr', wide: true}, {k: 'markup', l: 'mkCli', t: 'num', help: 'mkCliH'},
       {k: 'nord', l: 'kOrders', t: 'num', list: true, calc: c => App.data.orders.filter(o => o.client === c.id && o.status !== 'cancel').length}, {k: 'note', l: 'note', t: 'textarea', wide: true}]},
@@ -416,6 +561,7 @@ App.register({
       newRec: () => ({code: App.seq(App.data.products, 'code', 'CP-'), active: '1'}), formOpts: {before: p => { p.code = safeCode(p.code) || App.seq(App.data.products, 'code', 'CP-'); return App.data.products.some(x => x.id !== p.id && x.code === p.code) ? App.t('dupCode') : ''; }}});
       return {html: lv.html, bind(root) { lv.bind(root); root.querySelectorAll('tr[data-id]').forEach(tr => { tr.onclick = () => prodView(tr.dataset.id); tr.onkeydown = e => { if (e.key === 'Enter') prodView(tr.dataset.id); }; }); }}; }},
     {id: 'sources', l: 'tSrc', title: 'tSrcT', icon: '🏭', admin: true, view: () => App.listView('sources', {sort: 'product', filterBy: 'kind', rowClass: s => stale(s) || !okSrc(s) ? 'late' : '', newRec: () => ({active: '1', verified: App.today()})})},
+    {id: 'abroad', l: 'tAbr', title: 'tAbrT', icon: '🌍', admin: true, view: vAbroad}, {id: 'fwd', l: 'tFwd', title: 'tFwdT', icon: '🚢', admin: true, view: vFwd},
     {id: 'find', l: 'tFind', title: 'tFindT', icon: '🔎', admin: true, view: vFind},
     {id: 'needs', l: 'tNeeds', title: 'tNeedsT', icon: '❓', admin: true, view: () => App.listView('needs', {sort: 'date', dir: -1, filterBy: 'status', newRec: () => ({date: App.today(), status: 'open'})})},
     {id: 'clients', l: 'tCli', title: 'tCliT', icon: '🔗', admin: true, view: () => App.listView('clients', {sort: 'name', filterBy: 'kind', newRec: () => ({code: App.seq(App.data.clients, 'code', 'CLI-'), kind: 'gest'})})},
@@ -424,6 +570,23 @@ App.register({
     {id: 'shop', l: 'tShop', title: 'tShopT', icon: '🛒', view: vShop},
     {id: 'server', l: 'tSrv', title: 'tSrvT', icon: '⇅', admin: true, view: vServer}],
   i18n: tri({
+    tAbr: ['Étranger', 'Abroad', 'Estero'], tAbrT: ['Commandes à l\'étranger (Chine, Inde…)', 'Orders from abroad (China, India…)', 'Ordini all\'estero (Cina, India…)'], tFwd: ['Transports', 'Shipping', 'Trasporti'], tFwdT: ['Transitaires et tarifs', 'Forwarders and rates', 'Spedizionieri e tariffe'], abrL: ['Article à l\'étranger', 'Item from abroad', 'Articolo dall\'estero'], fwdL: ['Transport', 'Shipping', 'Trasporto'],
+    kAbr: ['articles étrangers en cours', 'items from abroad in progress', 'articoli esteri in corso'], kWay: ['commandés ou en voyage', 'ordered or in transit', 'ordinati o in viaggio'], kLate: ['en retard', 'late', 'in ritardo'], aNew: ['Nouvel article', 'New item', 'Nuovo articolo'], open: ['Ouvrir', 'Open', 'Apri'],
+    aHelp: ['Les demandes des gestionnaires arrivent ici toutes seules. Ouvrez un article : chercher sur les sites, calculer le coût rendu au Cameroun, annoncer prix et délai, puis suivre l\'arrivage.', 'Requests from the apps arrive here by themselves. Open an item: search the sites, calculate the cost delivered in Cameroon, announce price and time, then follow the shipment.', 'Le richieste dei gestionali arrivano qui da sole. Apri un articolo: cercalo sui siti, calcola il costo arrivato in Camerun, comunica prezzo e tempi, poi segui l\'arrivo.'],
+    aSites: ['Chercher sur les sites', 'Search the sites', 'Cerca sui siti'], aSitesH: ['Chaque lien ouvre la recherche du site. Copiez ensuite lien, prix et poids avec « Modifier les données ». L\'achat et le paiement se font sur le site, par vous.', 'Each link opens the site\'s search. Then copy link, price and weight with "Edit data". You buy and pay on the site yourself.', 'Ogni link apre la ricerca del sito. Poi copia link, prezzo e peso con «Modifica i dati». Acquisto e pagamento li fai tu, sul sito.'],
+    aCost: ['Coût rendu au Cameroun', 'Cost delivered in Cameroon', 'Costo arrivato in Camerun'], aGoods: ['Marchandise (et envoi au transitaire)', 'Goods (and delivery to forwarder)', 'Merce (e invio allo spedizioniere)'], aFreight: ['Transport international', 'International shipping', 'Trasporto internazionale'], aDutyA: ['Droits de douane', 'Customs duty', 'Dazi'], aVat: ['TVA à l\'importation', 'Import VAT', 'IVA all\'importazione'], aFee: ['Commission', 'Commission', 'Commissione'], aOther: ['Autres frais (FCFA)', 'Other costs (FCFA)', 'Altre spese (FCFA)'], aLocal: ['Livraison au Cameroun (FCFA)', 'Delivery in Cameroon (FCFA)', 'Consegna in Camerun (FCFA)'],
+    aUnit: ['Coût par pièce', 'Cost per piece', 'Costo al pezzo'], aMiss: ['Total incomplet, il manque :', 'Incomplete total, missing:', 'Totale incompleto, manca:'], mSeen: ['prix du site', 'site price', 'prezzo del sito'], mRate: ['taux de change', 'exchange rate', 'cambio'], mFwd: ['transport', 'shipping', 'trasporto'], mFwdP: ['tarif du transport', 'shipping rate', 'tariffa del trasporto'], mFwdR: ['taux de change du transport', 'shipping exchange rate', 'cambio del trasporto'], mM3: ['volume', 'volume', 'volume'], mKg: ['poids', 'weight', 'peso'], mDuty: ['droits de douane (%)', 'customs duty (%)', 'dazio (%)'],
+    aSave: ['Par rapport au prix local', 'Compared with local price', 'Rispetto al prezzo locale'], aDdp: ['douane annoncée incluse, à confirmer par écrit', 'customs said to be included, confirm in writing', 'dogana dichiarata compresa, da confermare per iscritto'], aTime: ['Délai jusqu\'au client', 'Time to the customer', 'Tempi fino al cliente'], aNoHub: ['Ajoutez les jours entre le vendeur et le transitaire : ils ne sont pas comptés.', 'Add the days from seller to forwarder: they are not counted.', 'Aggiungi i giorni dal venditore allo spedizioniere: non sono contati.'], aNoDays: ['Choisissez un transport pour voir le délai.', 'Choose a shipping option to see the time.', 'Scegli un trasporto per vedere i tempi.'],
+    aCmp: ['Comparer les transports (coût par pièce)', 'Compare shipping (cost per piece)', 'Confronta i trasporti (costo al pezzo)'], aNoFwd: ['Aucun transport enregistré pour ce pays.', 'No shipping option recorded for this country.', 'Nessun trasporto registrato per questo paese.'], aNext: ['Suite', 'Next', 'Passaggi'], aDep: ['Demandez un acompte avant de commander : aucun n\'est enregistré.', 'Ask for a deposit before ordering: none recorded.', 'Chiedi un acconto prima di ordinare: non ne risulta nessuno.'], aEdit: ['Modifier les données', 'Edit data', 'Modifica i dati'], aToOrd: ['Mettre le prix dans', 'Put the price in', 'Metti il prezzo in'], aCat: ['Mettre au catalogue', 'Add to catalogue', 'Metti in catalogo'], aCatUp: ['Mettre à jour le catalogue', 'Update the catalogue', 'Aggiorna il catalogo'], aCatOk: ['Au catalogue :', 'In catalogue:', 'In catalogo:'],
+    aFind: ['Chercher à l\'étranger', 'Search abroad', 'Cerca all\'estero'], useR: ['le client le revend', 'customer resells it', 'il cliente lo rivende'], etaMsg: ['Arrivée prévue', 'Expected arrival', 'Arrivo previsto'], badUrl: ['Le lien doit commencer par https://', 'The link must start with https://', 'Il link deve iniziare con https://'],
+    aEn: ['Nom en anglais', 'Name in English', 'Nome in inglese'], aEnH: ['Les sites trouvent mieux en anglais.', 'Sites find more in English.', 'I siti trovano meglio in inglese.'], aMode: ['Pour qui', 'For whom', 'Per chi'], aOri: ['Pays d\'achat', 'Country of purchase', 'Paese d\'acquisto'], aSeen: ['Prix par pièce sur le site', 'Price per piece on the site', 'Prezzo al pezzo sul sito'], aSeenH: ['Pour la quantité indiquée : en gros il change.', 'For the quantity entered: wholesale prices vary.', 'Per la quantità indicata: all\'ingrosso cambia.'], aCur: ['Monnaie', 'Currency', 'Moneta'], aRate: ['Taux : 1 unité = … FCFA', 'Rate: 1 unit = … FCFA', 'Cambio: 1 unità = … FCFA'], aRateH: ['Vide = taux des Réglages.', 'Empty = rate from Settings.', 'Vuoto = cambio delle Impostazioni.'],
+    aShipIn: ['Envoi jusqu\'au transitaire (total, même monnaie)', 'Delivery to forwarder (total, same currency)', 'Invio allo spedizioniere (totale, stessa moneta)'], aShipInH: ['Vide si gratuit.', 'Empty if free.', 'Vuoto se gratis.'], aKg: ['Poids d\'une pièce (kg)', 'Weight of one piece (kg)', 'Peso di un pezzo (kg)'], aKgH: ['Avec l\'emballage.', 'Packaging included.', 'Con l\'imballo.'], aM3: ['Volume d\'une pièce (m³)', 'Volume of one piece (m³)', 'Volume di un pezzo (m³)'], aM3H: ['L × l × h en mètres. Par avion un colis volumineux paie son volume.', 'L × W × H in metres. By air a bulky parcel pays by volume.', 'Lungh. × largh. × alt. in metri. In aereo un pacco voluminoso paga il volume.'], aFwd: ['Transport choisi', 'Chosen shipping', 'Trasporto scelto'],
+    aDuty: ['Droits de douane (%)', 'Customs duty (%)', 'Dazio (%)'], aDutyH: ['Tarif CEMAC 5, 10, 20 ou 30 % selon le produit ; à confirmer par un transitaire agréé. Inutile si la douane est incluse.', 'CEMAC tariff 5, 10, 20 or 30% by product; confirm with a licensed broker. Not needed if customs is included.', 'Tariffa CEMAC 5, 10, 20 o 30 % secondo il prodotto; da confermare con uno spedizioniere autorizzato. Non serve se la dogana è compresa.'], aFeeP: ['Commission de paiement ou d\'achat (%)', 'Payment or buying commission (%)', 'Commissione di pagamento o acquisto (%)'], aFeePH: ['Carte, agent, change.', 'Card, agent, exchange.', 'Carta, agente, cambio.'],
+    aLocP: ['Prix local de la même pièce (FCFA)', 'Local price of the same piece (FCFA)', 'Prezzo locale dello stesso pezzo (FCFA)'], aLocPH: ['Relevé au marché : il sert à voir l\'économie réelle.', 'Taken at the market: shows the real saving.', 'Rilevato al mercato: serve a vedere il risparmio vero.'], aSaleF: ['Prix de vente par pièce fixé à la main (FCFA)', 'Sale price per piece set by hand (FCFA)', 'Prezzo di vendita al pezzo deciso a mano (FCFA)'], aSaleH: ['Vide = coût + marge.', 'Empty = cost + mark-up.', 'Vuoto = costo + ricarico.'],
+    aHmin: ['Vendeur → transitaire : jours min', 'Seller → forwarder: min days', 'Venditore → spedizioniere: giorni min'], aHmax: ['Vendeur → transitaire : jours max', 'Seller → forwarder: max days', 'Venditore → spedizioniere: giorni max'], aLmin: ['Douala → client : jours min', 'Douala → customer: min days', 'Douala → cliente: giorni min'], aLmax: ['Douala → client : jours max', 'Douala → customer: max days', 'Douala → cliente: giorni max'], aOrd: ['Commandé le', 'Ordered on', 'Ordinato il'], aTrack: ['N° de suivi', 'Tracking no.', 'N° di tracciamento'], aPaid: ['Acompte reçu (FCFA)', 'Deposit received (FCFA)', 'Acconto ricevuto (FCFA)'], aEta: ['Arrivée au plus tard', 'Latest arrival', 'Arrivo al più tardi'],
+    fwdHelp: ['Un tarif par ligne. Les transports proposés viennent des pages publiques des sociétés, lues le 1er janvier 2027 : demandez confirmation avant de donner un prix à un client.', 'One rate per line. The suggested options come from the companies\' public pages, read on 1 January 2027: get confirmation before quoting a customer.', 'Una tariffa per riga. I trasporti proposti vengono dalle pagine pubbliche delle società, lette il 1° gennaio 2027: chiedi conferma prima di dare un prezzo a un cliente.'], fwdAdd: ['Ajouter les transports relevés', 'Add the options found', 'Aggiungi i trasporti trovati'],
+    fPer: ['Calculé', 'Charged', 'Calcolato'], fMin: ['Minimum facturé (kg ou m³)', 'Minimum charged (kg or m³)', 'Minimo fatturato (kg o m³)'], fMinH: ['Vide s\'il n\'y en a pas.', 'Empty if none.', 'Vuoto se non c\'è.'], fDmin: ['Jours min', 'Min days', 'Giorni min'], fDmax: ['Jours max', 'Max days', 'Giorni max'], fDuty: ['Douane', 'Customs', 'Dogana'],
+    rUSD: ['1 dollar (USD) = … FCFA', '1 dollar (USD) = … FCFA', '1 dollaro (USD) = … FCFA'], rCNY: ['1 yuan (CNY) = … FCFA', '1 yuan (CNY) = … FCFA', '1 yuan (CNY) = … FCFA'], rINR: ['1 roupie (INR) = … FCFA', '1 rupee (INR) = … FCFA', '1 rupia (INR) = … FCFA'], rH: ['Mettez le taux que vous payez vraiment (carte, banque). L\'euro est fixe : 655,957.', 'Enter the rate you actually pay (card, bank). The euro is fixed: 655.957.', 'Metti il cambio che paghi davvero (carta, banca). L\'euro è fisso: 655,957.'], vatL: ['TVA à l\'importation (%)', 'Import VAT (%)', 'IVA all\'importazione (%)'], vatH: ['19,25 % au Cameroun.', '19.25% in Cameroon.', '19,25 % in Camerun.'],
     appName: ['CAPROFIS Centrale d\'achats', 'CAPROFIS Purchasing centre', 'CAPROFIS Centrale acquisti'],
     tDash: ['Synthèse', 'Overview', 'Riepilogo'], tDashT: ['Centrale d\'achats', 'Purchasing centre', 'Centrale acquisti'], tOrders: ['Commandes', 'Orders', 'Ordini'], tOrdersT: ['Commandes reçues des clients', 'Orders received from customers', 'Ordini ricevuti dai clienti'],
     tImport: ['Importer', 'Import', 'Importa'], tImportT: ['Importer des commandes WhatsApp', 'Import WhatsApp orders', 'Importa ordini WhatsApp'], tProds: ['Catalogue', 'Catalogue', 'Catalogo'], tProdsT: ['Catalogue des produits', 'Product catalogue', 'Catalogo prodotti'],
@@ -483,6 +646,7 @@ App.register({
     mClient: ['Client', 'Customer', 'Cliente'], mTel: ['Tél', 'Phone', 'Telefono'], mPlace: ['Lieu', 'Place', 'Luogo'], sendWa: ['Envoyer par WhatsApp', 'Send by WhatsApp', 'Invia via WhatsApp'], sendSrv: ['Envoyer au serveur', 'Send to server', 'Invia al server'],
     needNameTel: ['Indiquez votre nom et votre téléphone.', 'Enter your name and phone.', 'Indica nome e telefono.'], waOpened: ['WhatsApp ouvert : appuyez sur Envoyer.', 'WhatsApp opened: press Send.', 'WhatsApp aperto: premi Invia.'], myOrders: ['Mes commandes envoyées', 'My sent orders', 'I miei ordini inviati'], myOrder: ['Ma commande', 'My order', 'Il mio ordine'],
     refL: ['Réf', 'Ref', 'Rif'], estTotal: ['Total indicatif', 'Indicative total', 'Totale indicativo'], badFile: ['Fichier non reconnu (catalogue CAPROFIS attendu).', 'File not recognised (CAPROFIS catalogue expected).', 'File non riconosciuto (atteso catalogo CAPROFIS).'], catOk: ['produits chargés.', 'products loaded.', 'prodotti caricati.'],
+    dirOff: ['Les commandes directes ne sont pas activées sur ce serveur : utilisez WhatsApp.', 'Direct orders are not enabled on this server: use WhatsApp.', 'Gli ordini diretti non sono attivi su questo server: usa WhatsApp.'], cliOk: ['Accepté par le client', 'Accepted by the customer', 'Accettato dal cliente'], cliCancel: ['Le client demande l\'annulation', 'The customer asks to cancel', 'Il cliente chiede di annullare'], noPriceQ: ['Prix manquant. Envoyer quand même ?', 'Price missing. Send anyway?', 'Prezzo mancante. Inviare lo stesso?'],
     srvNone: ['Adresse du serveur non configurée (⚙ Réglages).', 'Server address not set (⚙ Settings).', 'Indirizzo del server non impostato (⚙ Impostazioni).'], srvHttps: ['L\'adresse du serveur doit commencer par https://', 'The server address must start with https://', 'L\'indirizzo del server deve iniziare con https://'],
     srvErr: ['Serveur injoignable :', 'Server unreachable:', 'Server non raggiungibile:'], srvOk: ['Serveur joignable.', 'Server reachable.', 'Server raggiungibile.'], srvSent: ['Envoyé au serveur.', 'Sent to server.', 'Inviato al server.'],
     srvPull: ['Commandes du serveur', 'Orders from server', 'Ordini dal server'], srvPush: ['Publier sur le serveur', 'Publish to server', 'Pubblica sul server'], srvTest: ['Tester la connexion', 'Test connection', 'Prova connessione'],
